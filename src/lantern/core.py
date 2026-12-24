@@ -1,0 +1,590 @@
+"""Read-only scanner. No Godot invocation, dynamic imports or project writes."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+from collections import Counter, defaultdict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatchcase, translate
+from pathlib import Path
+
+from ._parse import KINDS, REF, TEXT, FileBudget, Reader, ReferenceBudget, clean_line
+
+SKIP = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".godot",
+    ".import",
+    ".venv",
+    "venv",
+    "env",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".idea",
+    ".vscode",
+    ".lantern",
+    ".lantern-cache",
+    ".mono",
+    "build",
+    "dist",
+    "out",
+    "exports",
+    "export",
+    "node_modules",
+    "bin",
+    "obj",
+}
+MAX_LINE = 1024 * 1024
+CACHE_VERSION = 3
+
+
+def _check(cancelled):
+    if cancelled():
+        raise InterruptedError("Scan cancelled")
+
+
+def _native(root):
+    path = os.path.abspath(root)
+    if os.name == "nt" and not path.startswith("\\\\?\\"):
+        path = (
+            "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
+        )
+    return Path(path)
+
+
+def _linked(info):
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _patterns(exclude):
+    return [
+        x.strip()
+        .replace("\\", "/")
+        .removeprefix("res://")
+        .removeprefix("./")
+        .strip("/")
+        .casefold()
+        for x in exclude
+        if x.strip()
+    ]
+
+
+def _excluded(key, patterns):
+    name = key.rsplit("/", 1)[-1]
+    return name in SKIP or any(
+        fnmatchcase(name, p) or fnmatchcase(key, p) for p in patterns
+    )
+
+
+def _path_filter(patterns, cancelled, *, source=False, skipped=()):
+    """Match a basename or any ancestor. Limit cached prefixes to short parents."""
+    rules = [re.compile(translate(pattern)) for pattern in patterns]
+    parents = {}
+
+    def check(key):
+        _check(cancelled)
+        if not source and not rules:
+            return False
+        key = key.casefold()
+        parent, _, leaf = key.rpartition("/")
+        if parent not in parents:
+            excluded = False
+            start = 0
+            for slash in re.finditer("/", key):
+                _check(cancelled)
+                end = slash.start()
+                if matches(key, start, end):
+                    excluded = True
+                    break
+                start = end + 1
+            if len(parent) <= 512:
+                if len(parents) >= 4096:
+                    parents.clear()
+                parents[parent] = excluded
+        else:
+            excluded = parents[parent]
+        return excluded or matches(key, len(key) - len(leaf), len(key))
+
+    def matches(key, start, end):
+        if source and (key[start:end] in SKIP or (skipped and key[:end] in skipped)):
+            return True
+        for i, rule in enumerate(rules):
+            if i and i % 64 == 0:
+                _check(cancelled)
+            if rule.fullmatch(key, start, end) or (
+                start and rule.fullmatch(key, 0, end)
+            ):
+                return True
+        return False
+
+    return check
+
+
+def _walk(root, patterns, cancelled, warnings, skipped, cache=False):
+    queue = [(root, "")]
+    while queue:
+        _check(cancelled)
+        folder, prefix = queue.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    _check(cancelled)
+                    rel = prefix + entry.name
+                    if not cache and _excluded(rel.casefold(), patterns):
+                        continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                        if _linked(info):
+                            skipped.add(rel.casefold())
+                            warnings.append(f"Link skipped: {rel}")
+                        elif stat.S_ISDIR(info.st_mode):
+                            queue.append((entry.path, rel + "/"))
+                        elif stat.S_ISREG(info.st_mode):
+                            yield rel, info
+                    except OSError:
+                        skipped.add(rel.casefold())
+                        warnings.append(f"Cannot stat: {rel}")
+        except InterruptedError:
+            raise
+        except OSError:
+            skipped.add(prefix.rstrip("/").casefold())
+            warnings.append(f"Cannot read directory: {prefix or '.'}")
+
+
+def _cache_size(root, cancelled, warnings):
+    try:
+        for key in (".godot", ".godot/imported"):
+            if _linked((root / key).lstat()):
+                warnings.append("Import cache link skipped")
+                return 0
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        warnings.append("Import cache unavailable")
+        return 0
+    return sum(
+        i.st_size
+        for _, i in _walk(
+            root / ".godot/imported", [], cancelled, warnings, set(), True
+        )
+    )
+
+
+def _read(path, cancelled, errors, callback=None, digest=None, check_json=False):
+    """Stream even newline-free binary or malformed text, bounding parser memory."""
+    with path.open("rb") as f:
+        skip = False
+        first = True
+        document = bytearray() if check_json else None
+        while True:
+            _check(cancelled)
+            part = f.readline(MAX_LINE) if callback else f.read(MAX_LINE)
+            if not part:
+                break
+            if digest:
+                digest.update(part)
+            if document is not None:
+                if len(document) + len(part) <= MAX_LINE:
+                    document.extend(part)
+                else:
+                    document = None
+            if callback:
+                long = len(part) == MAX_LINE and not part.endswith(b"\n")
+                if skip or long:
+                    errors.add("Line over 1 MiB skipped")
+                    skip = long
+                    continue
+                try:
+                    line = part.decode("utf-8-sig" if first else "utf-8")
+                    if "\0" in line:
+                        errors.add("Binary data in text")
+                    else:
+                        callback(line)
+                except UnicodeDecodeError:
+                    errors.add("Invalid UTF-8")
+            first = False
+        if document is not None:
+            try:
+                json.loads(document)
+            except (ValueError, RecursionError):
+                errors.add("Invalid or deeply nested JSON")
+
+
+def _signature(info):
+    return [info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _verify(path, expected):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        raise ValueError(
+            "扫描期间文件已移除，请重新扫描 / File removed during scan"
+        ) from None
+    if _linked(info) or not stat.S_ISREG(info.st_mode) or _signature(info) != expected:
+        raise ValueError("扫描期间文件已变化，请重新扫描 / Changed during scan; rescan")
+
+
+def _inspect(root, key, info, sidecars, old, cancelled, budget):
+    refs = FileBudget(budget)
+    ext = key.rsplit(".", 1)[-1].lower() if "." in key else ""
+    kind = KINDS.get(ext, "Other")
+    cache = old.get("_cache", {})
+    signature = [
+        CACHE_VERSION,
+        _signature(info),
+        [[p, _signature(i)] for p, i in sidecars],
+    ]
+    reusable = cache.get("signature") == signature and old.get("hash")
+    if reusable:
+        cache = cache.copy()
+        refs.restore(cache)
+        digest = old["hash"]
+    else:
+        reader = Reader(key, ext, refs)
+        hasher = hashlib.sha256()
+        digest = ""
+        if ext not in TEXT and kind not in {"Image", "Audio", "Font"}:
+            reader.errors.add("Opaque format; dependencies unknown")
+        try:
+            _verify(root / key, signature[1])
+            _read(
+                root / key,
+                cancelled,
+                reader.errors,
+                reader.line if ext in TEXT else None,
+                hasher,
+                ext in {"json", "gltf"},
+            )
+            _verify(root / key, signature[1])
+            digest = hasher.hexdigest()
+            for side, expected in signature[2]:
+                _verify(root / side, expected)
+                suffix = side.rsplit(".", 1)[-1].lower()
+                _read(
+                    root / side,
+                    cancelled,
+                    reader.errors,
+                    lambda line, suffix=suffix: reader.sidecar(line, suffix),
+                )
+                _verify(root / side, expected)
+                if suffix == "uid" and not reader.uid:
+                    reader.errors.add("Invalid UID sidecar")
+            if sidecars:
+                _verify(root / key, signature[1])
+        except InterruptedError:
+            raise
+        except OSError:
+            reader.errors.add("Read failed")
+            digest = ""
+        cache = reader.result()
+        cache["signature"] = signature
+    return {
+        "size": info.st_size,
+        "mtime": info.st_mtime,
+        "kind": kind,
+        "uid": cache["uid"],
+        "hash": digest,
+        "errors": list(cache["errors"]),
+        "deps": [],
+        "refs": [],
+        "reachable": False,
+        "cycle": False,
+        "duplicate": "",
+        "_cache": cache,
+    }, bool(reusable)
+
+
+def _class_refs(root, files, cancelled, budget):
+    classes = defaultdict(list)
+    for key, row in files.items():
+        if name := row["_cache"]["class"]:
+            classes[name].append(key)
+    if not classes:
+        return {}
+    stamp = hashlib.sha256(repr(sorted(classes)).encode()).hexdigest()
+    mappings = {}
+    for key, row in files.items():
+        _check(cancelled)
+        if not key.lower().endswith(".gd"):
+            continue
+        cache = row["_cache"]
+        refs = FileBudget(budget)
+        refs.restore(cache, charged=True)
+        if cache.get("class_stamp") != stamp:
+            used = set()
+
+            def read_line(line, used=used, refs=refs):
+                text = REF.sub("", clean_line(line, "gd")[0])
+                for match in re.finditer(r"\w+", text):
+                    word = match[0]
+                    if word in classes and word not in used:
+                        refs.add(word)
+                        used.add(word)
+
+            errors = set()
+            try:
+                _verify(root / key, cache["signature"][1])
+                digest = hashlib.sha256()
+                _read(root / key, cancelled, errors, read_line, digest)
+                _verify(root / key, cache["signature"][1])
+                if row["hash"] and digest.hexdigest() != row["hash"]:
+                    raise ValueError(
+                        "扫描期间文件已变化，请重新扫描 / Changed during scan; rescan"
+                    )
+                cache.update(class_refs=sorted(used), class_stamp=stamp)
+            except InterruptedError:
+                raise
+            except OSError:
+                row["errors"].append("Cannot resolve global classes")
+                continue
+        else:
+            for name in cache["class_refs"]:
+                refs.add(name)
+        for name in cache.get("class_refs", []):
+            paths = classes[name]
+            if len(paths) != 1:
+                row["errors"].append("Ambiguous global class")
+            elif key != paths[0]:
+                mappings.setdefault(key, set()).add(paths[0])
+    return mappings
+
+
+def _graph(root, files, patterns, skipped, warnings, cancelled, budget):
+    classes = _class_refs(root, files, cancelled, budget)
+    excluded = _path_filter(patterns, cancelled, source=True, skipped=skipped)
+    by_uid = defaultdict(list)
+    by_path = {}
+    aliases = {}
+    for path, row in files.items():
+        if row["uid"]:
+            by_uid[row["uid"]].append(path)
+        if path.casefold() in by_path:
+            warnings.append(f"Case collision: {path}")
+        by_path[path.casefold()] = path
+        for alias in row["_cache"]["imports"]:
+            aliases[alias] = path
+            by_path[alias.casefold()] = path
+    for paths in by_uid.values():
+        if len(paths) > 1:
+            for path in paths:
+                files[path]["errors"].append("Duplicate UID")
+    missing = defaultdict(list)
+    roots = {"project.godot"}
+    for key, row in files.items():
+        _check(cancelled)
+        deps = set(classes.get(key, ()))
+        errors = set(row["errors"])
+        cache = row["_cache"]
+        entries = {tuple(e) for e in cache["entries"]}
+        for path, uid in cache["paths"]:
+            target = by_path.get(path.casefold())
+            if uid:
+                choices = by_uid.get(uid, ())
+                if len(choices) == 1:
+                    if path and choices[0] != target:
+                        errors.add("UID overrides stale path")
+                    target = choices[0]
+                elif len(choices) > 1:
+                    errors.add("Ambiguous UID")
+                elif not target:
+                    errors.add("Unresolved UID")
+            if target:
+                deps.add(target)
+                if (path, uid) in entries:
+                    roots.add(target)
+                if path and target != path and target.casefold() == path.casefold():
+                    errors.add("Path case mismatch")
+            elif path:
+                if excluded(path):
+                    errors.add("Excluded or unreadable dependency")
+                else:
+                    missing[path].append(key)
+                    errors.add("Missing dependency")
+        row["deps"] = sorted(deps)
+        row["errors"] = sorted(errors)
+        for target in deps:
+            files[target]["refs"].append(key)
+    files["project.godot"]["reachable"] = True
+    stack = list(roots - {"project.godot"})
+    while stack:
+        _check(cancelled)
+        row = files[stack.pop()]
+        if not row["reachable"]:
+            row["reachable"] = True
+            stack.extend(row["deps"])
+    _cycles(files, cancelled)
+    return dict(missing), aliases
+
+
+def _cycles(files, cancelled):
+    """Iterative Kosaraju SCCs, including self edges and disconnected components."""
+    visited = set()
+    order = []
+    for key in files:
+        if key in visited:
+            continue
+        stack = [(key, False)]
+        while stack:
+            _check(cancelled)
+            v, done = stack.pop()
+            if done:
+                order.append(v)
+            elif v not in visited:
+                visited.add(v)
+                stack.append((v, True))
+                stack.extend((w, False) for w in files[v]["deps"] if w not in visited)
+    while order:
+        v = order.pop()
+        if v not in visited:
+            continue
+        stack = [v]
+        component = []
+        while stack:
+            _check(cancelled)
+            w = stack.pop()
+            if w in visited:
+                visited.remove(w)
+                component.append(w)
+                stack.extend(files[w]["refs"])
+        if len(component) > 1 or v in files[v]["deps"]:
+            for w in component:
+                files[w]["cycle"] = True
+
+
+def scan(
+    root: Path,
+    exclude: list[str] = (),
+    previous: dict | None = None,
+    progress: Callable = lambda done, total: None,
+    cancelled: Callable = lambda: False,
+) -> dict:
+    root = _native(root)
+    patterns = _patterns(exclude)
+    warnings = []
+    skipped = set()
+    indexed = dict(_walk(root, patterns, cancelled, warnings, skipped))
+    if "project.godot" not in indexed:
+        raise ValueError("Cannot read project.godot")
+    sides = defaultdict(list)
+    sizes = defaultdict(list)
+    source_names = {key.casefold(): key for key in indexed}
+    for key in sorted(indexed):
+        if key.lower().endswith((".uid", ".import")):
+            stem = key.rsplit(".", 1)[0]
+            sides[source_names.get(stem.casefold(), stem)].append((key, indexed[key]))
+        else:
+            sizes[indexed[key].st_size].append(key)
+    total = sum(map(len, sizes.values()))
+    progress(0, total)
+    files = {}
+    old = (previous or {}).get("files", {})
+    reused = 0
+    budget = ReferenceBudget()
+
+    def inspect(key):
+        _check(cancelled)
+        return _inspect(
+            root,
+            key,
+            indexed[key],
+            sides.get(key, ()),
+            old.get(key, {}),
+            cancelled,
+            budget,
+        )
+
+    # Bound queued jobs and simultaneous reads. Cached metadata needs no I/O pool.
+    keys = [key for group in sizes.values() for key in group]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for start in range(0, total, 96):
+            batch = keys[start : start + 96]
+            mapper = pool.map if len(batch) >= 32 and not old else map
+            for key, (row, hit) in zip(batch, mapper(inspect, batch)):
+                files[key] = row
+                reused += int(hit)
+                if len(files) % 32 == 0:
+                    progress(len(files), total)
+    # Compare hashes only within same-size buckets. Singleton hashes support snapshot diffs.
+    for group in sizes.values():
+        hashes = defaultdict(list)
+        for key in group:
+            _check(cancelled)
+            row = files[key]
+            if len(group) > 1 and row["hash"]:
+                hashes[row["hash"]].append(key)
+        for digest, paths in hashes.items():
+            if len(paths) > 1:
+                for key in paths:
+                    files[key]["duplicate"] = digest
+    files = dict(sorted(files.items()))
+    missing, aliases = _graph(
+        root, files, patterns, skipped, warnings, cancelled, budget
+    )
+    meta = files["project.godot"]["_cache"]
+    size = _cache_size(root, cancelled, warnings)
+    progress(total, total)
+    _check(cancelled)
+    return {
+        "name": meta["name"] or root.name,
+        "version": meta["version"] or "Unknown",
+        "files": files,
+        "missing": missing,
+        "aliases": aliases,
+        "warnings": warnings,
+        "cache_size": size,
+        "reused": reused,
+    }
+
+
+def diff(old, new):
+    before, after = old["files"], new["files"]
+
+    def counts(rows):
+        return Counter(row["kind"] for row in rows.values())
+
+    delta = counts(after)
+    delta.subtract(counts(before))
+
+    def size(rows):
+        return sum(r["size"] for r in rows.values())
+
+    changed = sorted(
+        k
+        for k in before.keys() & after.keys()
+        if before[k]["hash"]
+        and after[k]["hash"]
+        and before[k]["hash"] != after[k]["hash"]
+    )
+    groups = defaultdict(list)
+    for path, row in after.items():
+        if row["duplicate"]:
+            groups[row["duplicate"]].append(path)
+    duplicates = [
+        paths
+        for digest, paths in groups.items()
+        if any(before.get(path, {}).get("duplicate") != digest for path in paths)
+    ]
+    missing = {}
+    for path, refs in new["missing"].items():
+        if added := set(refs) - set(old["missing"].get(path, ())):
+            missing[path] = sorted(added)
+    return {
+        "added": sorted(after.keys() - before.keys()),
+        "removed": sorted(before.keys() - after.keys()),
+        "changed": changed,
+        "size_delta": size(after) - size(before),
+        "counts_delta": dict(delta),
+        "new_duplicates": duplicates,
+        "new_missing": missing,
+    }

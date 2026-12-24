@@ -1,0 +1,17 @@
+{
+  "engine": "4.7.stable.official.5b4e0cb0f",
+  "default_completed": [
+    "main.tscn", "main.gd", "theme.tres", "hidden.tres", "灯 标 +01.svg",
+    "silent.wav", "light.gdshader", "identity.tres"
+  ],
+  "extra_only": ["optional.tres"],
+  "not_observed": ["project.godot", "settings.cfg", "orphan.tres", "copy.tres"],
+  "unreferenced": ["orphan.tres", "copy.tres"],
+  "duplicates": [["hidden.tres", "copy.tres"]],
+  "uid": {"uid://bu22a0j2h00kd": "identity.tres"},
+  "scene_dependencies": ["main.gd", "theme.tres"],
+  "dynamic_texture": "灯 标 +01.svg",
+  "config_load": {"settings.cfg": "silent.wav"},
+  "hidden_preload": "hidden.tres",
+  "double_load_count": 1
+}
