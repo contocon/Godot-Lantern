@@ -16,7 +16,7 @@ https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
    点击「试玩并分析」，按提示选择本机 Godot 4 标准版 EXE（验收用 4.7）。
    仅运行可信工程。确认后提灯创建测试副本，自动接入探针。
    等示例显示 Passed 后关闭示例窗口，在提灯查看记录。
-4. 《杀戮尖塔 2》探针位于 probes\sts2，适配 Windows v0.113.0。
+4. 《杀戮尖塔 2》探针位于 probes\sts2，适配 Windows v0.113.0。请准备 .NET 9 SDK，确认后在可信测试副本上编译。
    首次启用见 docs\enhanced.md。请自行提供游戏副本。包内没有游戏和 Godot 引擎。
 
 默认数据目录为程序旁的 data，可用 LANTERN_HOME 指定位置。升级前备份 data。

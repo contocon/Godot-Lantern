@@ -23,7 +23,7 @@ Windows 10/11 x64 · 使用系统 VC++ v14 运行库。请先阅读并同意 [Wi
 1. 把便携包完整解压到可写目录，双击 Godot-Lantern.exe。保留旁边的 _internal 目录。静态分析不需要安装 Godot。
 2. 把工程目录、project.godot 或 .pck 发行包 拖入窗口。也可以点「打开工程」，先选 examples/beacon/project.godot。每次扫描自动保存快照。设置中每行一个排除规则，例如 addons 或 *.bak。
 3. 在「资源浏览」筛选状态、按列排序、双击查看证据。右键复制路径、定位目录或查看引用。引用树可展开间接引用。修改测试副本并重新扫描后，在「快照对比」选择任意两次记录。
-4. 自动试玩需要匹配的 Godot 编辑器。首次按提示选择引擎并确认，测试名可留空。适配的《杀戮尖塔 2》v0.113.0 使用随包模组，首次在游戏的独立测试档里启用 LanternProbe。其他发行包可在运行追踪页导入日志。只对可信内容执行试玩。
+4. 自动试玩需要匹配的 Godot 编辑器。首次按提示选择引擎并确认，测试名可留空。适配的《杀戮尖塔 2》v0.113.0 需要 .NET 9 SDK，在可信测试副本上本地编译模组，首次在游戏的独立测试档里启用 LanternProbe。其他发行包可在运行追踪页导入日志。只对可信内容执行试玩。
 5. 报告建议导出到工程外。HTML 可离线阅读，CSV 适合筛选，JSON 保留完整结构。默认隐藏工程名与测试名，设置中可切换。分享前请核对资源相对路径。
 
 ## 分析发行包
@@ -43,19 +43,46 @@ Windows 10/11 x64 · 使用系统 VC++ v14 运行库。请先阅读并同意 [Wi
 
 ## 开发与构建
 
-Windows x64、Python 3.13 和 PowerShell 7。首次安装依赖需联网。在源码根目录运行下列命令。
+Windows x64、PowerShell 7、CPython 3.13。请从可信源码根目录运行，首次准备依赖需要联网。已有完整 wheel 目录时，第一行可加 --wheelhouse .release-tools/wheels。开发版写入 dist，保留旧目录。使用可编辑安装的开发者可继续用 python -m pip install -e ".[dev]"，只在独立开发环境中使用。
 
 ~~~powershell
-py -3.13 -m venv .venv
-.\.venv\Scripts\python -m pip install -e ".[dev]"
-.\.venv\Scripts\python -m lantern.main
-.\.venv\Scripts\python -m pytest -q
-pwsh -File scripts/build.ps1 -SkipInstall
+py -3.13 -I scripts/locked_env.py --dest .venv
+if ($LASTEXITCODE) { throw 'Dependency check failed' }
+$env:PYTHONPATH = "$pwd\src"
+.\.venv\Scripts\python.exe -m lantern.main
+$env:QT_QPA_PLATFORM = 'offscreen'
+.\.venv\Scripts\python.exe -I -m pytest -q
+if ($LASTEXITCODE) { throw 'Tests failed' }
+pwsh -NoProfile -File scripts/build.ps1 -SkipInstall
 ~~~
 
-入口在 src/lantern/main.py。core.py、pck.py 和 _parse.py 扫描并计算依赖，service.py 管理 SQLite、追踪和汇总，reports.py 导出，ui.py 负责双语界面。assets 存放 SVG，examples 为演示，tests 为测试。dist 内含程序目录及压缩包。构建脚本遇到已有 data 会停止，请先保留旧版目录。
+### 正式构建与独立验包
 
-[实验方法](docs/feasibility.md) · [测试和路线图](docs/validation.md) · [第三方说明](THIRD_PARTY.md) · [贡献指南](CONTRIBUTING.md) · [变更记录](CHANGELOG.md)
+先按 [打包说明](PACKAGING.md) 配置审核过的 Inno 和配套 Qt 源码，使用干净 Git 提交。离线构建可在打包命令末尾加 --wheelhouse .release-tools/wheels。验证其他下载时，将 $dir 设为该完整目录并使用可信来源的校验脚本。
+
+~~~powershell
+$reviewed = Read-Host 'Full reviewed Git SHA'
+py -3.13 -I -S -X utf8 scripts/package_release.py --reviewed $reviewed
+if ($LASTEXITCODE) { throw 'Release build failed' }
+$dir = (Get-ChildItem releases -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+pwsh -NoProfile -File scripts/verify_release.ps1 -Directory $dir
+if ($LASTEXITCODE) { throw 'Verification failed' }
+Get-FileHash -LiteralPath "$dir\SHA256SUMS.txt" -Algorithm SHA256
+~~~
+
+同源哈希用于发现损坏。通过独立可信渠道确认清单摘要后，可将 -ExpectedListHash 和该值传给校验脚本。
+
+### 人工更新锁
+
+按 [依赖审核](docs/dependencies.md) 另备新目录下载候选 wheel，生成候选锁并逐项审查。
+
+~~~powershell
+py -3.13 -I scripts/review_wheels.py .release-tools/wheels | Set-Content -Encoding ascii build/candidate.lock
+if ($LASTEXITCODE) { throw 'Wheel review failed' }
+git diff --no-index requirements/windows-py313.lock build/candidate.lock
+~~~
+
+审查通过后再单独更新锁，重新验证全新环境。参阅[维护清单](docs/maintenance.md)、[报告问题](SECURITY.md)和[贡献指南](CONTRIBUTING.md)。
 
 ## 许可
 

@@ -30,17 +30,46 @@ Open standalone Godot 4 PCK v2/v3 files to inspect entries, remaps, UIDs, duplic
 
 ## Build from a checkout
 
-Use Windows x64, PowerShell 7 and Python 3.13. From the repository root run the following commands. Dependency installation needs network access. The application works offline.
+Use a trusted checkout, Windows x64, PowerShell 7 and CPython 3.13. The first step needs network access unless you append --wheelhouse .release-tools/wheels with the exact approved wheels. Development builds leave existing dist output intact. The editable alternative python -m pip install -e ".[dev]" is for separate development environments only.
 
 ~~~powershell
-py -3.13 -m venv .venv
-.\.venv\Scripts\python -m pip install -e ".[dev]"
-.\.venv\Scripts\python -m lantern.main
-.\.venv\Scripts\python -m pytest -q
-pwsh -File scripts/build.ps1 -SkipInstall
+py -3.13 -I scripts/locked_env.py --dest .venv
+if ($LASTEXITCODE) { throw 'Dependency check failed' }
+$env:PYTHONPATH = "$pwd\src"
+.\.venv\Scripts\python.exe -m lantern.main
+$env:QT_QPA_PLATFORM = 'offscreen'
+.\.venv\Scripts\python.exe -I -m pytest -q
+if ($LASTEXITCODE) { throw 'Tests failed' }
+pwsh -NoProfile -File scripts/build.ps1 -SkipInstall
 ~~~
 
-The build writes dist/Godot-Lantern and a versioned zip. The desktop entry accepts an optional project path. No standalone command-line analyzer yet. Keep assets in the checkout for editable installs.
+### Release and independent verification
+
+Use a reviewed clean Git commit. Put Inno Setup 7.1.1 x64 under .release-tools/Inno and the matching Qt-6.12.1-source-archives.zip under .release-tools as described in [PACKAGING.md](PACKAGING.md). For offline builds append --wheelhouse .release-tools/wheels to the release command. To verify another download set $dir to that complete release directory and use a trusted copy of the verifier.
+
+~~~powershell
+$reviewed = Read-Host 'Full reviewed Git SHA'
+py -3.13 -I -S -X utf8 scripts/package_release.py --reviewed $reviewed
+if ($LASTEXITCODE) { throw 'Release build failed' }
+$dir = (Get-ChildItem releases -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+pwsh -NoProfile -File scripts/verify_release.ps1 -Directory $dir
+if ($LASTEXITCODE) { throw 'Verification failed' }
+Get-FileHash -LiteralPath "$dir\SHA256SUMS.txt" -Algorithm SHA256
+~~~
+
+Same-source hashes detect corruption. Obtain a trusted independent checksum for the list and pass it to the verifier with -ExpectedListHash.
+
+### Review a lock update
+
+Prepare only proposed wheels from PyPI in .release-tools/wheels in a separate review environment, as described in [dependencies](docs/dependencies.md). Check sources, licenses and the complete diff before accepting a candidate.
+
+~~~powershell
+py -3.13 -I scripts/review_wheels.py .release-tools/wheels | Set-Content -Encoding ascii build/candidate.lock
+if ($LASTEXITCODE) { throw 'Wheel review failed' }
+git diff --no-index requirements/windows-py313.lock build/candidate.lock
+~~~
+
+Update the lock separately after approval. Validate again in a new environment. See [maintenance](docs/maintenance.md), [security](SECURITY.md) and [contributing](CONTRIBUTING.md).
 
 ## Evidence and privacy
 

@@ -16,7 +16,7 @@
 
 Godot 4.5+ 工程使用随附 GDScript。可在设置中更换引擎。自动试玩忽略 .godot、.import 缓存和常见版本控制、虚拟环境目录，遇到链接停止。请预留副本及导入缓存空间。C# 编译、工程外依赖、固定路径和编辑器插件可能需要单独配置。每次关闭后清理临时副本，独立用户目录和采样保存在提灯数据目录。自动模式仅运行可信工程，隔离目录仍允许程序访问网络及固定路径。
 
-《杀戮尖塔 2》Windows v0.113.0 可直接拖入 SlayTheSpire2.pck。提灯检查 release_info.json、同名程序及运行库，复制运行所需文件，略过原有 mods、SAVE 和 Sentry。本机便携包内置自编译的 LanternProbe 模组，源码运行及未附带模组的构建会尝试使用本地 .NET 9 SDK 离线编译。新测试档需要在游戏中启用一次 LanternProbe，然后退出并重新试玩。建议保留默认片头。游戏本地 SAVE 使用提灯自己的测试记录。其他 PCK 可导入日志。
+《杀戮尖塔 2》Windows v0.113.0 可直接拖入 SlayTheSpire2.pck。提灯检查 release_info.json、同名程序及运行库，复制运行所需文件，略过原有 mods、SAVE 和 Sentry。通用包附带探针源码。检查本次程序、目标、编译器与权限，确认后使用本地 .NET 9 SDK 和可信测试副本中的程序集离线编译。新测试档需要在游戏中启用一次 LanternProbe，然后退出并重新试玩。建议保留默认片头。游戏本地 SAVE 使用提灯自己的测试记录。其他 PCK 可导入日志。
 
 ## 手动模式
 
@@ -42,3 +42,9 @@ Godot 4.5+ 工程使用随附 GDScript。可在设置中更换引擎。自动试
 ## English
 
 Click **Play & analyze** to automatically stage a temporary project copy, attach a probe, import and run. Select Review after closing the game. The Windows adapter supports Slay the Spire 2 v0.113.0 and may need one in-game mod opt-in. For manual setup, follow [probe setup](../probes/README.md), scan the copy, enable the manual probe checkbox under Runtime and launch. Enable the mod in the separate test profile when needed. Close the game after preloading. Alternatively import a verbose log and its matching TSV. View first observed frames under Cache hits. Coverage counts mapped Godot requests with completion, exit or cache evidence. Preloads count too. Short-lived objects may be missed. Enhanced launches redirect common user directories but games retain regular file and network permissions. Keep traces/ and profiles/ private.
+
+## 运行和导入边界
+
+打开、拖入、扫描、查看历史、导入已有日志及导出保持离线，启动前会显示本次实际程序与目标。按 Enter、关闭确认框或取消均保留静态查看。目标变化需重新确认。副本仍有当前用户权限，可以读写其他文件及联网。只选择可信项目和程序。旧数据库仍按原有 schema 本地读取。
+
+扫描和导入遇到越界路径、重解析点、重复映射或读取超限时，请缩小范围后重试。工程目录和缓存各限 30 万项、64 MiB 路径，单行源文本 1 MiB，源读取与包有效载荷各限 128 GiB。日志 256 MiB、200 万行、单行 1 MiB，TSV 256 MiB、500 万行、单行 128 KiB。历史记录解压上限 512 MiB。导出前检查相对资源名。分享示例可写为「[local]，用户 [email]，验证信息 [secret]，Beacon 命中 8/8」。

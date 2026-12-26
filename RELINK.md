@@ -28,7 +28,7 @@ Edit those installed package files as desired or install compatible modified whe
 pwsh -File scripts/build.ps1 -SkipInstall
 ~~~
 
-The -SkipInstall switch preserves the modified packages. The rebuilt application appears in dist/Godot-Lantern. For a personal copy with the optional game adapter, copy probes/sts2/LanternProbe.dll from the matching original package to the same relative path. The basic rebuild requires no game files. Preserve the third-party notices. A local build may collect additional runtime DLLs from the build machine. Verify origins and redistribution terms independently before distributing your modified package.
+The -SkipInstall switch preserves the modified packages. The rebuilt application appears in dist/Godot-Lantern. The optional adapter is compiled separately using a trusted local copy and .NET 9. The basic rebuild requires no game files. Preserve the third-party notices. A local build may collect additional runtime DLLs from the build machine. Verify origins and redistribution terms independently before distributing your modified package.
 
 ## Optional local proof
 

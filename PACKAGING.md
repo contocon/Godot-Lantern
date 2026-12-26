@@ -1,27 +1,27 @@
-# Windows 安装与本地打包
+# Windows 安装与打包
 
-## 使用提灯
+## 使用
 
-在 64 位 Windows 10/11 上双击 Setup.exe，阅读条款，选择一个自己可写的空目录。可选桌面快捷方式，结束时可直接启动。无需另装 Python。也可完整解压 Portable.zip，在解压目录中运行 Godot-Lantern.exe。
+Windows 10/11 x64。运行安装包，阅读条款，选择可写空目录。更新前退出提灯、备份 data，选择原安装目录。运行安装目录中的 unins000.exe 卸载，保留 data。便携版完整解压到新目录，双击 Godot-Lantern.exe。若默认临时目录拒绝访问，可把 Start-Setup.cmd 与原名安装包放在同一可写的个人目录，核验后双击脚本。此设置限当次启动及其子进程。
 
-安装版更新时先退出提灯，重新选择由安装器建立的原目录。便携版请解压到新目录。安装版可从程序目录运行 unins000.exe 卸载，保留 data 与自行添加的文件。卸载后再次安装请选择空目录。保管好 data 内的本地工程记录。
+## 维护者
 
-若默认临时目录拒绝访问，把 Start-Setup.cmd 和原名安装包放在同一可写的个人目录，双击脚本重试。此设置限当次启动及其子进程。请仅从可信来源获取配套文件。
-
-## 维护者打包
-
-在已配置的开发目录双击 Lantern-Pack.exe，点击打包。也可运行 .venv\Scripts\python.exe -u scripts\package_release.py。产物位于 releases 下按时间命名的新目录，失败时在 build 下查看对应的 build.log 或 compiler.log。请保留完整的下载目录，包括第三方源码、条款、下载页和校验文件。打包器只写本地文件。
-
-首次配置需用 64 位 Windows、Python 3.13、PowerShell 7、.NET Framework 4.8 和匹配的依赖。先在源码根目录运行以下命令。
+1. 从审核过的 Git 提交构建。核对 Git for Windows、Python.org CPython 3.13 x64 和 PowerShell 7 的来源，使用常规 Program Files 安装位置。当前运行库基线为 CPython 3.13.0。更换补丁版本、依赖或编译器涉及新二进制时，先审查来源、签名、对应源码与许可，独立更新固定清单。发行轮次禁止自动重算清单。
+2. 在项目根目录创建 .release-tools。将核验过的 [Inno Setup 7.1.1 x64](https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1) 编译环境放入 Inno 子目录，包含 ISCC.exe、简体中文语言和相应运行文件。将同版 Qt-6.12.1-source-archives.zip 放在 .release-tools 根目录。可选的 wheels 子目录只放 [17 个已核验文件](requirements/windows-py313.lock)。编译器和 Qt 源码摘要见 installer/inno.sha256 与 scripts/package_release.py。
+3. 执行 [README 的构建命令](README.zh-CN.md)。发行入口需要已审查的完整提交号，拒绝脏树、跳过安装和指定游戏。每次从 Git 导出源文件，用全新环境验证依赖并运行完整测试。从源码构建，不复用开发版、PR 产物或缓存。源码允许清单为 installer/release-files.txt，新增路径按 UTF-8 字典序人工审核。Windows 运行库逐项对照 installer/runtime.sha256，基础库另核对目录、CRC 和成品摘要。可选适配器由用户在自己的可信测试副本上本地构建。
+4. 开发者界面需要 .NET Framework 4.8 和项目 .venv。在已准备依赖的开发目录执行下列命令，核对当前提交后记录审核结果。每次新提交需要重新审查。启动工具后点「一键打包」。工具只读取 .venv 中的启动解释器，仍会建立新发行环境。
 
 ~~~powershell
-py -3.13 -m venv .venv
-.venv\Scripts\python.exe -m pip install -e ".[dev]"
 New-Item -ItemType Directory -Force build
-.venv\Scripts\python.exe scripts\icon.py
-pwsh -NoProfile -File scripts\pack-ui\build.ps1
+.venv\Scripts\python.exe -I scripts/icon.py
+pwsh -NoProfile -File scripts/pack-ui/build.ps1
+git show --stat HEAD
+git rev-parse HEAD | Set-Content -Encoding ascii .release-tools/reviewed.txt
+.\Lantern-Pack.exe
 ~~~
 
-在根目录另备 .release-tools。将 [Inno Setup 7.1.1 x64](https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1) 的完整编译环境放入 Inno 子目录，确保 Inno\ISCC.exe 和简体中文语言文件可用。将同版 Qt-6.12.1-source-archives.zip 和同版便携包 probes\sts2 中的 LanternProbe.dll 放在 .release-tools 根目录。版本及完整性见 scripts/package_release.py。重编探针时按 probes/sts2 说明操作，并复核源码与 DLL 摘要。
+成功后在 releases 下创建 UTC 时间目录，包含安装程序、便携包、同版源码、Qt 对应源码、条款、页面、BUILD.json 和 SHA256SUMS.txt。失败只留本地 build 记录。检查 dependencies.log、build.log 或 compiler.log。使用可信脚本验包，保留完整分发目录。脚本本身不发布。提交前参阅[维护清单](docs/maintenance.md)、[更新依赖](docs/dependencies.md)、[重组说明](RELINK.md)和[第三方许可](THIRD_PARTY.md)。
 
-新增文件需更新 installer/release-files.txt。升级 Python、Qt、探针或编译器时同步审核许可、源码包、依赖版本与校验值。重组与第三方许可见 RELINK.md、THIRD_PARTY.md、installer/INNO-LICENSE.txt。提交前复核输出和本机路径，开发环境、缓存、日志和打包器留在本地。
+## 变更记录
+
+2026-12-27 · Codex 增加 Git 快照审核、隔离安装、精确依赖锁、源码与运行库清单、安装器核验和独立验包。开发构建与正式构建分离，旧 dist 和上次成功目录保留。

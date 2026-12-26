@@ -21,7 +21,7 @@ Edit .venv/Lib/site-packages/PySide6/__init__.py and .venv/Lib/site-packages/shi
 pwsh -File scripts/build.ps1 -SkipInstall
 ~~~
 
-The output directory is dist/Godot-Lantern. The optional standalone game adapter can be carried over from the original bundle at probes/sts2/LanternProbe.dll. This avoids any need for a game installation when recombining the application. Keep the notices with your copy.
+The output directory is dist/Godot-Lantern. The optional adapter is compiled separately using a trusted local copy and .NET 9. Recombining the application requires no game installation. Keep the notices with your copy.
 
 ## Windows OpenGL fallback
 
