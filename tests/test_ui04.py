@@ -74,7 +74,8 @@ def test_play_and_review(screen, tmp_path, monkeypatch):
     original = w.db.trace
     calls = []
 
-    def launch(root, raw, name, exe, source, cancel, *, automatic, progress):
+    def launch(root, raw, name, exe, source, cancel, *, automatic, progress, approval):
+        assert str(approval.engine) == exe and approval.method == "godot"
         calls.append((automatic, exe, name, source))
         progress(1, 1)
         return dict(original(root, raw, name, "", log, cancel), added=1)
@@ -96,9 +97,11 @@ def test_play_and_review(screen, tmp_path, monkeypatch):
     assert "dynamic paths" in w.review_reason({"review_reason": "unobserved"})
 
 
-def test_play_cancel_and_unknown(screen, monkeypatch):
+def test_play_cancel_and_unknown(screen, monkeypatch, synthetic_sts):
     w = screen
-    monkeypatch.setattr(service, "auto_kind", lambda root: "sts2")
+    w.open_project(synthetic_sts)
+    settle(w)
+    assert service.auto_kind(w.root) == "sts2"
     prompts = []
 
     def cancel(dialog):

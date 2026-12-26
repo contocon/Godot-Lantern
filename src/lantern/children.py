@@ -32,8 +32,6 @@ _ALLOWED = frozenset(
         "HOME",
         "TEMP",
         "TMP",
-        "DOTNET_ROOT",
-        "DOTNET_ROOT_X64",
         "DOTNET_CLI_HOME",
         "DOTNET_BUNDLE_EXTRACT_BASE_DIR",
         "XDG_DATA_HOME",
@@ -51,7 +49,12 @@ _ALLOWED = frozenset(
 def safe_env(source=None):
     """Allow only OS, runtime and profile settings. Add probe options separately."""
     source = os.environ if source is None else source
-    return {k: v for k, v in source.items() if k.upper() in _ALLOWED}
+    env = {k: v for k, v in source.items() if k.upper() in _ALLOWED}
+    if os.name == "nt":
+        windows = os.environ["SystemRoot"]
+        env["PATH"] = os.pathsep.join([os.path.join(windows, "System32"), windows])
+        env["PATHEXT"] = ".EXE;.COM"
+    return env
 
 
 def launch_flags():

@@ -11,13 +11,15 @@ from pathlib import Path
 
 from . import children
 from .core import _linked
+from .launch import program
+from .safe_paths import checked_input, local_path
 
 _HEADER = re.compile(r"(?m)^[ \t]*\[autoload\][ \t]*(?:;[^\r\n]*)?(?:\r?\n|\Z)")
 _LIMIT = 300
 
 
 def _config(folder: Path) -> Path:
-    folder = folder.absolute()
+    folder = local_path(folder)
     settings = folder / "project.godot"
     info = settings.lstat()
     if (
@@ -34,8 +36,10 @@ def _config(folder: Path) -> Path:
 def attach(folder: Path, probe: Path) -> str:
     """Register the bundled probe and return its resource key without res://."""
     config = _config(folder)
-    original = config.read_bytes()
-    source = probe.read_bytes()
+    with checked_input(config, limit=8 * 1024**2) as stream:
+        original = stream.read(8 * 1024**2 + 1)
+    with checked_input(probe, limit=1024**2) as stream:
+        source = stream.read(1024**2 + 1)
     text = original.decode("utf-8-sig")
     newline = "\r\n" if "\r\n" in text else "\n"
     headers = list(_HEADER.finditer(text))
@@ -83,9 +87,21 @@ def attach(folder: Path, probe: Path) -> str:
         text += newline + "[autoload]" + newline + entry
     with script.open("xb") as out:
         out.write(source)
-    config.write_bytes(
-        text.encode("utf-8-sig" if original.startswith(b"\xef\xbb\xbf") else "utf-8")
-    )
+    if _config(folder) != config:
+        raise ValueError("工程配置已更换 / Changed project config")
+    with config.open("r+b") as out:
+        if (
+            os.fstat(out.fileno()).st_nlink != 1
+            or out.read(len(original) + 1) != original
+        ):
+            raise ValueError("工程配置已更换 / Changed project config")
+        out.seek(0)
+        out.write(
+            text.encode(
+                "utf-8-sig" if original.startswith(b"\xef\xbb\xbf") else "utf-8"
+            )
+        )
+        out.truncate()
     return filename
 
 
@@ -98,11 +114,7 @@ def import_project(folder: Path, engine: str, env: dict, log: Path, cancelled):
     for name in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"):
         if not child.get(name) or child[name] == os.environ.get(name):
             raise ValueError("请使用独立测试环境 / Isolated profile required")
-    exe = Path(engine).resolve(strict=True)
-    if exe.name.lower().endswith("_console.exe"):
-        gui = exe.with_name(exe.name[:-12] + ".exe")
-        if gui.is_file():
-            exe = gui
+    exe = program(engine)
     args = [
         str(exe),
         "--headless",
@@ -113,10 +125,11 @@ def import_project(folder: Path, engine: str, env: dict, log: Path, cancelled):
         "--import",
     ]
     with (
-        log.open("xb") as out,
+        local_path(log, missing=True).open("xb") as out,
         subprocess.Popen(
             args,
             cwd=folder,
+            shell=False,
             env=child,
             stdin=subprocess.DEVNULL,
             stdout=out,
@@ -131,7 +144,7 @@ def import_project(folder: Path, engine: str, env: dict, log: Path, cancelled):
                 if cancelled():
                     raise InterruptedError()
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f"工程导入超时 / Import timed out: {log}")
+                    raise TimeoutError("工程导入超时，已中断 / Import timed out")
                 try:
                     proc.wait(timeout=0.2)
                 except subprocess.TimeoutExpired:
@@ -140,7 +153,5 @@ def import_project(folder: Path, engine: str, env: dict, log: Path, cancelled):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-        if proc.returncode:
-            raise RuntimeError(
-                f"工程导入失败 / Import failed ({proc.returncode}): {log}"
-            )
+    if proc.returncode or getattr(proc, "_lantern_forced", False):
+        raise RuntimeError(f"工程导入失败 / Import failed ({proc.returncode})")

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from lantern import play, service
+from lantern import launch, play, service
 from lantern.enhanced import profile
 
 
@@ -104,23 +104,32 @@ def test_replace_save_and_rollback(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("code,stop", [(2, False), (0, True), (0, False)])
-def test_abort_preserves_state(tmp_path, monkeypatch, code, stop):
+def test_abort_preserves_state(tmp_path, monkeypatch, code, stop, synthetic_sts):
     monkeypatch.setenv("LANTERN_HOME", str(tmp_path / "home"))
-    root = tmp_path / "fixture"
-    root.mkdir()
-    (root / "project.godot").write_text("[application]")
+    root = synthetic_sts
     db = service.Store()
     snap = db.scan(root, [], lambda *_: None, lambda: False)
-    monkeypatch.setattr(service, "stage", lambda *a: (str(root), "unused", "sts2"))
-    monkeypatch.setattr(service, "launch_args", lambda *a: ["fixture.exe"])
+    reviewed = launch.review(
+        db.home, root, snap, root.with_suffix(".exe"), automatic=True
+    )
+
+    def staged(*args):
+        assert args[-1] is reviewed
+        reviewed.target.parent.mkdir()
+        reviewed.target.write_bytes(root.read_bytes())
+        reviewed.executable.write_bytes(reviewed.engine.read_bytes())
+        return str(reviewed.target), str(reviewed.executable), "sts2"
+
+    monkeypatch.setattr(service, "stage", staged)
     monkeypatch.setattr(
         service, "keep_state", lambda *a: pytest.fail("unexpected save")
     )
 
     class Fake:
-        running = True
+        started = False
 
         def __init__(self, *args, **kw):
+            Fake.started = True
             self.running = stop
             self._lantern_forced = not stop and code == 0
 
@@ -140,7 +149,15 @@ def test_abort_preserves_state(tmp_path, monkeypatch, code, stop):
             return code
 
     monkeypatch.setattr(service.subprocess, "Popen", Fake)
-    monkeypatch.setattr(service, "prepare", lambda *a: (tmp_path, {}))
-    checks = iter([False, stop])
-    run = db.trace(root, snap, "", "", "", lambda: next(checks, stop), automatic=True)
+    run = db.trace(
+        root,
+        snap,
+        "",
+        str(reviewed.engine),
+        "",
+        lambda: Fake.started and stop,
+        automatic=True,
+        approval=reviewed,
+    )
+    assert Fake.started
     assert any("Interrupted" in warning for warning in run["warnings"])

@@ -102,7 +102,12 @@ def test_launch_options(runtime, tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, "exec", confirm)
     monkeypatch.setattr(QMessageBox, "clickedButton", accepted)
     monkeypatch.setattr(w, "start", lambda work, *a, **kw: work(None, lambda: False))
-    monkeypatch.setattr(w.db, "trace", lambda *a, **kw: calls.append(kw))
+
+    def observed(*a, approval, **kw):
+        assert approval.engine == engine and approval.enhanced == bool(kw)
+        calls.append(kw)
+
+    monkeypatch.setattr(w.db, "trace", observed)
     w.testbtn.click()
     assert calls == [{"enhanced": True}]
     assert "副本" in prompts[0] and "个人目录" in prompts[0]

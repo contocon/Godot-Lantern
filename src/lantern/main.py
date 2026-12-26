@@ -9,7 +9,7 @@ from lantern.ui import Window
 
 
 def main():
-    app = QApplication(sys.argv)
+    app = QApplication(sys.argv[:1])
     app.setApplicationName("Godot Lantern")
     app.setApplicationVersion("0.4.1")
     app.setStyle("Fusion")
@@ -19,7 +19,7 @@ def main():
     window = Window()
     window.show()
     if len(sys.argv) == 2:
-        window.open_project(str(Path(sys.argv[1]).absolute()))
+        window.open_project(sys.argv[1])
     return app.exec()
 
 

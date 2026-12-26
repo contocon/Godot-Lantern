@@ -49,7 +49,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import core, service
+from . import core, launch, service
+from .reports import clean
+from .safe_paths import local_path
 
 ASSETS = (
     Path(sys._MEIPASS)
@@ -188,6 +190,12 @@ def box(parent=None, h=False, m=0, g=8, style=""):
     return layout
 
 
+def _tip(value):
+    # Qt tooltips auto-detect rich text. Keep markup-like names in plain cells.
+    text = str(value)
+    return "" if "<" in text or ">" in text else text
+
+
 def label(parent, s, style="", wrap=False):
     w = QLabel()
     w.setTextFormat(Qt.PlainText)
@@ -294,7 +302,7 @@ class Rows(QAbstractTableModel):
             )
         if role in (Qt.DisplayRole, Qt.ToolTipRole):
             if role == Qt.ToolTipRole:
-                return str(value)
+                return _tip(value)
             if not col and value.startswith(".godot/imported/"):
                 # Keep the filename visible when a long import hash is elided.
                 return "…/" + value.removeprefix(".godot/imported/")
@@ -726,7 +734,7 @@ class Window(QMainWindow):
         if f.get("reachable") and self.raw.get("entry_known", not self.packed):
             desc.append(self.t("入口可达", "Reachable"))
         item = QTreeWidgetItem([p, " · ".join(desc)])
-        item.setToolTip(0, p)
+        item.setToolTip(0, _tip(p))
         item.setForeground(
             1, QColor(RED if not f else GOLD if f.get("cycle") else GREEN)
         )
@@ -1166,7 +1174,7 @@ class Window(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(
             self,
             self.t("选择 Godot 4", "Choose Godot 4"),
-            self.engine.text(),
+            "",
             "Godot (*.exe)",
         )
         if path:
@@ -1205,9 +1213,11 @@ class Window(QMainWindow):
         for p in self.db.recent():
             text = self.data["name"] if p == self.root else Path(p).name
             self.projects.addItem(f"{text}   /   {p}", p)
-            self.projects.setItemData(self.projects.count() - 1, p, Qt.ToolTipRole)
+            self.projects.setItemData(
+                self.projects.count() - 1, _tip(p), Qt.ToolTipRole
+            )
         self.projects.setCurrentIndex(self.projects.findData(self.root))
-        self.projects.setToolTip(self.root)
+        self.projects.setToolTip(_tip(self.root))
         self.projects.view().setMinimumWidth(470)
 
     def dragEnterEvent(self, e):
@@ -1216,8 +1226,10 @@ class Window(QMainWindow):
 
     def dropEvent(self, e):
         if e.mimeData().hasUrls():
-            self.open_project(e.mimeData().urls()[0].toLocalFile())
-            e.acceptProposedAction()
+            url = e.mimeData().urls()[0]
+            if url.isLocalFile() and not url.host():
+                self.open_project(url.toLocalFile())
+                e.acceptProposedAction()
 
     def open_file(self):
         if self.job:
@@ -1239,21 +1251,22 @@ class Window(QMainWindow):
         if self.job or not root:
             return
         self.recent()
-        p = Path(root)
-        if p.name.lower() == "project.godot":
-            p = p.parent
-        if (
-            not (p.suffix.lower() == ".pck" and p.is_file())
-            and not (p / "project.godot").is_file()
-        ):
+        try:
+            p = local_path(root)
+            if p.name.lower() == "project.godot":
+                launch.regular(p)
+                p = p.parent
+            if not (p.suffix.lower() == ".pck" and p.is_file()):
+                launch.regular(p / "project.godot")
+        except (OSError, ValueError):
             self.error(
                 self.t(
-                    "请选择 project.godot、所在工程目录或 .pck 文件。",
-                    "Choose project.godot, its project folder or a .pck file.",
+                    "请选择本机的 project.godot、所在工程目录或 .pck 文件，避开链接。",
+                    "Choose a local project.godot, project folder or .pck file without links.",
                 )
             )
             return
-        root = str(p.resolve())
+        root = str(p)
         exclude = self.db.setting("exclude", "").splitlines()
 
         def scanned(raw):
@@ -1287,11 +1300,12 @@ class Window(QMainWindow):
             scanned,
         )
 
-    def play_prompt(self, kind, engine):
+    def play_prompt(self, plan):
+        kind = plan.method
         t = self.t
         dialog = QDialog(self)
         dialog.setWindowTitle(t("试玩并分析", "Play & analyze"))
-        dialog.resize(520, 330)
+        dialog.resize(610, 435)
         layout = QVBoxLayout(dialog)
         layout.setSpacing(10)
         label(
@@ -1305,14 +1319,21 @@ class Window(QMainWindow):
         )
         paths = QPlainTextEdit()
         paths.setReadOnly(True)
-        paths.setPlainText(f"{self.root}\n{engine}")
-        paths.setMaximumHeight(74)
+        lines = [
+            t("来源  ", "Source  ") + str(plan.root),
+            t("目标  ", "Target  ") + str(plan.target),
+            t("程序  ", "Program  ") + str(plan.executable),
+        ]
+        if plan.host:
+            lines.append(t("编译  ", "Compiler  ") + str(plan.host))
+        paths.setPlainText("\n".join(lines))
+        paths.setMinimumHeight(78)
         layout.addWidget(paths)
         label(
             layout,
             t(
-                "请确认来源可信，并为副本预留磁盘空间。游戏使用独立的个人目录，仍可联网或写入固定路径。退出后提灯会合并记录，保留测试环境。",
-                "Use trusted files and leave disk space for a copy. The game runs with separate user folders but may use the network or fixed paths. Lantern merges results on exit and keeps the test profile.",
+                "只运行可信来源，请预留磁盘空间。副本按当前用户权限运行，仍可联网、读写其他文件及云存档。提灯会重定向个人目录，保留测试档和采样。取消可继续静态查看。",
+                "Allow disk space. Only run trusted files. The copy has your file and network access, including cloud saves. Lantern redirects user folders and keeps test profiles and traces. Cancel to keep browsing.",
             ),
             "note",
             True,
@@ -1321,8 +1342,18 @@ class Window(QMainWindow):
             label(
                 layout,
                 t(
-                    "首次运行可能需要在游戏测试档中启用 LanternProbe。退出后再点一次「试玩并分析」。",
-                    "On first launch, enable LanternProbe in the test profile if needed. Exit and click Play & analyze again.",
+                    "用本机 .NET 9 和副本运行库离线编译 LanternProbe，然后启动游戏。正常退出后更新测试 SAVE。首次如需启用模组，请在测试档启用后退出重试。",
+                    "Build LanternProbe offline using .NET 9 and the copied libraries, then run the game. A clean exit updates the test SAVE. Enable the mod in the test profile and retry if needed.",
+                ),
+                "note",
+                True,
+            )
+        else:
+            label(
+                layout,
+                t(
+                    "Godot 会先预导入资源，期间可能执行插件，再运行带探针的工程代码。",
+                    "Godot will pre-import resources, which can execute plugins, then run the project with the probe.",
                 ),
                 "note",
                 True,
@@ -1345,6 +1376,7 @@ class Window(QMainWindow):
             "action",
         )
         accept.setAutoDefault(False)
+        cancel.setFocus()
         return (
             (name.text().strip() or default)
             if dialog.exec() == QDialog.Accepted
@@ -1370,11 +1402,19 @@ class Window(QMainWindow):
             engine = str(Path(self.root).with_suffix(".exe"))
         else:
             engine = self.db.setting("engine", "")
-            if not Path(engine).is_file():
+            if not engine:
                 engine = service.find_engine() or self.engine_dialog()
                 if not engine:
                     return
-        name = self.play_prompt(kind, engine)
+        try:
+            plan = launch.review(
+                self.db.home, self.root, self.raw, engine, automatic=True
+            )
+        except (OSError, ValueError) as err:
+            self.error(str(err))
+            return
+        engine = str(plan.engine)
+        name = self.play_prompt(plan)
         if name is None:
             return
         if kind == "godot":
@@ -1400,6 +1440,7 @@ class Window(QMainWindow):
                 "",
                 cancel,
                 automatic=True,
+                approval=plan,
                 progress=cb,
             ),
             t(
@@ -1441,7 +1482,9 @@ class Window(QMainWindow):
                 options["cache_log"] = cache_log
         elif self.packed:
             expected = Path(self.root).with_suffix(".exe")
-            if not expected.is_file():
+            try:
+                launch.program(expected)
+            except (OSError, ValueError):
                 self.error(
                     t(
                         "发行包旁缺少同名游戏程序，可在运行追踪页导入日志。",
@@ -1457,7 +1500,7 @@ class Window(QMainWindow):
             )
             if not engine:
                 return
-            if Path(engine).absolute() != expected or expected.resolve() != expected:
+            if Path(engine) != expected:
                 self.error(
                     t(
                         "请选择发行包旁的同名 EXE。",
@@ -1466,11 +1509,10 @@ class Window(QMainWindow):
                 )
                 return
         else:
-            if not Path(engine).is_file():
+            if not engine:
                 engine = self.engine_dialog()
                 if not engine:
                     return
-                self.db.set_setting("engine", engine)
         name, ok = QInputDialog.getText(
             self,
             t("运行追踪", "Runtime"),
@@ -1483,6 +1525,14 @@ class Window(QMainWindow):
         if not ok:
             return
         if not importing:
+            try:
+                plan = launch.review(
+                    self.db.home, self.root, self.raw, engine, **options
+                )
+            except (OSError, ValueError) as err:
+                self.error(str(err))
+                return
+            engine = str(plan.engine)
             msg = QMessageBox(self)
             msg.setIcon(QMessageBox.Warning)
             msg.setWindowTitle(t("确认启动测试", "Confirm launch"))
@@ -1490,28 +1540,37 @@ class Window(QMainWindow):
             msg.setText(
                 (
                     t(
-                        "仅启动已接入探针的可信副本。提灯为子进程单独设置个人目录，游戏仍可写入副本、其他固定路径或访问网络。",
-                        "Launch only trusted copies with the probe installed. User directories are redirected for the child process. The game can still write to the copy or other fixed paths and access the network.",
+                        "将直接启动自备探针的副本，重定向个人目录并记录日志和采样。",
+                        "Run this copy with your existing probe, redirect user folders, and collect logs and samples.",
                     )
                     if options
                     else t(
-                        "即将运行游戏程序。游戏可能写入缓存、存档或连接网络。建议使用可信的测试副本。",
-                        "The game may write caches or saves and connect to the network. Use a trusted test copy.",
+                        "将直接启动同名游戏程序并记录详细日志。建议使用可信的测试副本。",
+                        "Run the matching game EXE with verbose logging. Choose a trusted test copy.",
                     )
                     if self.packed
                     else t(
-                        "将执行所选工程的代码，可能写入缓存、存档或访问网络。仅运行可信工程和引擎。",
-                        "This executes project code. It may write caches or saves and access the network. Only run trusted projects and engines.",
+                        "Godot 将直接运行所选工程和插件并记录详细日志。",
+                        "Godot will run this project and its plugins with verbose logging.",
                     )
                 )
-                + f"\n\n{self.root}\n{engine}"
+                + t(
+                    "\n程序拥有当前用户的文件和网络权限，可能改写缓存、本机或云存档。取消可继续静态查看。",
+                    "\nThis uses your file and network permissions and may change caches, local saves or cloud saves. Cancel to keep browsing.",
+                )
+                + f"\n\n{plan.target}\n{plan.executable}"
             )
             yes = msg.addButton(t("启动测试", "Launch"), QMessageBox.AcceptRole)
             no = msg.addButton(t("取消", "Cancel"), QMessageBox.RejectRole)
             msg.setDefaultButton(no)
+            msg.setEscapeButton(no)
+            no.setFocus()
             msg.exec()
             if msg.clickedButton() != yes:
                 return
+            options["approval"] = plan
+            if not self.packed:
+                self.db.set_setting("engine", engine)
         self.go(3)
 
         def completed(run):
@@ -1549,27 +1608,41 @@ class Window(QMainWindow):
             t("导出报告", "Export report"),
             "Lantern-" + datetime.now().strftime("%Y%m%d-%H%M%S"),
             "HTML (*.html);;CSV (*.csv);;JSON (*.json)",
+            "",
+            QFileDialog.DontConfirmOverwrite,
         )
         if not path:
             return
         dest = Path(path)
         if dest.suffix.lower() not in {".html", ".csv", ".json"}:
             dest = Path(path + "." + selected.split("*.")[1].rstrip(")"))
-            if (
-                dest.exists()
-                and QMessageBox.question(self, t("覆盖文件？", "Overwrite?"), str(dest))
-                != QMessageBox.Yes
-            ):
+        try:
+            dest = local_path(dest, missing=True)
+            overwrite = dest.exists()
+        except (OSError, ValueError) as err:
+            self.error(str(err))
+            return
+        if overwrite:
+            msg = QMessageBox(self)
+            msg.setTextFormat(Qt.PlainText)
+            msg.setWindowTitle(t("覆盖文件？", "Overwrite?"))
+            msg.setText(str(dest))
+            msg.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            msg.setDefaultButton(QMessageBox.No)
+            if msg.exec() != QMessageBox.Yes:
                 return
         data = self.data
         anonymous = self.anonymous.isChecked()
 
         def done(_):
             self.status.setText(t("  导出成功   /   ", "  Exported   /   ") + str(dest))
-            self.status.setToolTip(str(dest))
+            self.status.setToolTip(_tip(dest))
 
         self.start(
-            lambda cb, cancel: service.export(data, dest, anonymous=anonymous) or True,
+            lambda cb, cancel: (
+                service.export(data, dest, anonymous=anonymous, overwrite=overwrite)
+                or True
+            ),
             t("导出中", "Exporting"),
             done,
             can_cancel=False,
@@ -1630,7 +1703,7 @@ class Window(QMainWindow):
         m = QMessageBox(self)
         m.setIcon(QMessageBox.Warning)
         m.setTextFormat(Qt.PlainText)
-        m.setText(s)
+        m.setText(clean(str(s)))
         m.exec()
 
     def cancel(self):
@@ -1705,7 +1778,7 @@ class Window(QMainWindow):
                 ]
             )
             item.record = run
-            item.setToolTip(0, run["name"])
+            item.setToolTip(0, _tip(run["name"]))
             item.setCheckState(
                 0, Qt.Unchecked if run["id"] in self.unchecked else Qt.Checked
             )
@@ -1880,7 +1953,7 @@ class Window(QMainWindow):
             caption = label(legend, txt, "note", True)
             caption.setStyleSheet(f"color:{shade}")
             legend.setStretchFactor(caption, 1)
-            bar.setToolTip(txt)
+            bar.setToolTip(_tip(txt))
         if len(stats["kinds"]) % 3:
             legend.addStretch(3 - len(stats["kinds"]) % 3)
         if self.packed:
@@ -2081,6 +2154,20 @@ class Window(QMainWindow):
     def copy_paths(self, paths):
         QApplication.clipboard().setText("\n".join("res://" + p for p in paths))
 
+    def open_folder(self, resource):
+        try:
+            root = local_path(self.root)
+            folder = (
+                root.parent
+                if self.packed
+                else local_path(root / resource, root=root).parent
+            )
+            if not folder.is_dir():
+                raise ValueError(self.t("目录已变化", "Directory changed"))
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        except (OSError, ValueError) as err:
+            self.error(str(err))
+
     def context(self, w, pos, paths):
         if not paths:
             return
@@ -2096,15 +2183,7 @@ class Window(QMainWindow):
                 t("打开发行包目录", "Open pack folder")
                 if self.packed
                 else t("打开所在目录", "Open folder"),
-                lambda: QDesktopServices.openUrl(
-                    QUrl.fromLocalFile(
-                        str(
-                            Path(self.root).parent
-                            if self.packed
-                            else (Path(self.root) / p).parent
-                        )
-                    )
-                ),
+                lambda: self.open_folder(p),
             )
 
         def jump(i):

@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from lantern import autoload, children, enhanced, play
+from lantern import autoload, children, enhanced, launch, play
 
 
-def test_environment_allowlist(tmp_path, monkeypatch):
+def test_environment_allowlist(tmp_path, monkeypatch, synthetic_sts):
     markers = (
         "DUMMY_API_KEY",
         "GITHUB_TOKEN",
@@ -44,17 +44,22 @@ def test_environment_allowlist(tmp_path, monkeypatch):
         def __init__(self, args, **kwargs):
             supplied = kwargs["env"]
             assert not (set(markers) | {"UNEXPECTED"}).intersection(supplied)
-            assert supplied["APPDATA"] == env["APPDATA"]
             if "build" in args:
-                assert supplied["LanternGameData"] == str(root / play.DATA)
+                assert Path(supplied["APPDATA"]) == plan.tmp / "compiler"
+                assert Path(kwargs["cwd"]) == plan.tmp / "compiler/src"
+                assert supplied["LanternGameData"] == str(
+                    plan.target.parent / play.DATA
+                )
+                assert args[0] == str(plan.host) and not kwargs["shell"]
                 out = (
                     Path(args[args.index("--artifacts-path") + 1])
                     / "bin/LanternProbe/release"
                 )
                 out.mkdir(parents=True)
-                (out / "LanternProbe.dll").touch()
+                (out / "LanternProbe.dll").write_bytes(b"fixture")
                 calls.append("build")
             else:
+                assert supplied["APPDATA"] == env["APPDATA"]
                 assert "--import" in args
                 calls.append("import")
 
@@ -70,16 +75,31 @@ def test_environment_allowlist(tmp_path, monkeypatch):
         def wait(self, timeout=None):
             return 0
 
-    probes = tmp_path / "probes"
-    (probes / "sts2").mkdir(parents=True)
-    (probes / "sts2/LanternProbe.json").write_text("{}")
-    monkeypatch.setattr(play, "PROBES", probes)
-    monkeypatch.setattr(play.shutil, "which", lambda _: sys.executable)
+    plan = launch.review(
+        tmp_path,
+        synthetic_sts,
+        {"format": "pck", "package_size": synthetic_sts.stat().st_size},
+        synthetic_sts.with_suffix(".exe"),
+        automatic=True,
+    )
     monkeypatch.setattr(subprocess, "Popen", FakeTool)
     autoload.import_project(
         root, sys.executable, env, capture / "import.log", lambda: False
     )
-    play._install(root, env, capture / "build.log", lambda: False)
+    with launch.workspace(tmp_path, plan):
+        play._copy(
+            synthetic_sts.parent,
+            plan.target.parent,
+            True,
+            lambda: False,
+            lambda *_: None,
+        )
+        play._install(
+            plan.target.parent, env, capture / "build.log", lambda: False, plan
+        )
+        assert (
+            plan.target.parent / "mods/LanternProbe/LanternProbe.dll"
+        ).read_bytes() == b"fixture"
     assert calls == ["import", "build"]
 
 

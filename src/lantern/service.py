@@ -6,23 +6,22 @@ import json
 import os
 import re
 import sqlite3
-import stat
 import subprocess
 import sys
-import tempfile
 import zlib
 from collections import defaultdict
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
-from . import children
+from . import children, launch, safe_paths
 from ._parse import normalize
-from .enhanced import merge, prepare
+from .enhanced import aliases_for, merge, prepare
 from .play import auto_kind, find_engine, keep_state, stage
 from .reports import export
 
 __all__ = ["Store", "analyze", "auto_kind", "export", "find_engine", "parse_log"]
+HISTORY_BYTES = 512 << 20
 
 
 def stamp():
@@ -30,7 +29,7 @@ def stamp():
 
 
 def project(root):
-    path = Path(root).resolve()
+    path = safe_paths.local_path(root, missing=True)
     if path.name.lower() == "project.godot":
         path = path.parent
     return str(path)
@@ -38,35 +37,21 @@ def project(root):
 
 def launch_args(root, snapshot, engine, path):
     """Select an explicit launch target. Never pass a package to the editor."""
-    exe = Path(engine).absolute()
-    if (
-        snapshot.get("format") == "pck"
-        or Path(root).suffix.lower() == ".pck"
-        and Path(root).is_file()
+    exe = launch.program(engine)
+    source = safe_paths.local_path(root)
+    if snapshot.get("format") == "pck" or (
+        source.suffix.lower() == ".pck" and source.is_file()
     ):
-        package = Path(root).absolute()
-        if package.suffix.lower() != ".pck" or exe != package.with_suffix(".exe"):
+        if source.suffix.lower() != ".pck" or exe != source.with_suffix(".exe"):
             raise ValueError(
                 "请选择与 PCK 同目录、同名的游戏程序 / Select the matching game executable"
             )
-        for candidate in (package, exe):
-            info = candidate.lstat()
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or getattr(info, "st_file_attributes", 0)
-                & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            ):
-                raise ValueError("请使用普通文件 / Regular files required")
-        if package.stat().st_size != snapshot["package_size"]:
+        if launch.regular(source).stat().st_size != snapshot["package_size"]:
             raise ValueError("资源包有变化，请重新扫描 / Rescan the changed package")
         args = [str(exe)]
     else:
-        exe = exe.resolve(strict=True)
-        if exe.name.lower().endswith("_console.exe"):
-            sibling = exe.with_name(exe.name[:-12] + ".exe")
-            if sibling.is_file():
-                exe = sibling
-        args = [str(exe), "--path", root]
+        launch.regular(source / "project.godot")
+        args = [str(exe), "--path", str(source)]
     return [*args, "--verbose", "--log-file", str(path)]
 
 
@@ -74,10 +59,17 @@ def pack(value, cancelled=lambda: False):
     compressor = zlib.compressobj(2)
     output = bytearray()
     block = bytearray()
+    total = 0
     for chunk in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(
         value
     ):
-        block.extend(chunk.encode())
+        encoded = chunk.encode()
+        total += len(encoded)
+        if total > HISTORY_BYTES:
+            raise safe_paths.InputLimitError(
+                f"记录过大 / History record limit: {HISTORY_BYTES} bytes"
+            )
+        block.extend(encoded)
         if len(block) >= 65536:
             if cancelled():
                 raise InterruptedError
@@ -89,7 +81,15 @@ def pack(value, cancelled=lambda: False):
 
 
 def unpack(value):
-    return json.loads(zlib.decompress(value))
+    inflater = zlib.decompressobj()
+    raw = inflater.decompress(value, HISTORY_BYTES + 1)
+    if len(raw) > HISTORY_BYTES:
+        raise safe_paths.InputLimitError(
+            f"记录过大 / History record limit: {HISTORY_BYTES} bytes"
+        )
+    if not inflater.eof or inflater.unused_data:
+        raise ValueError("历史记录不完整 / Invalid history record")
+    return json.loads(raw)
 
 
 _EVIDENCE = (
@@ -162,7 +162,9 @@ class Store:
             if getattr(sys, "frozen", False)
             else Path(__file__).resolve().parents[2]
         )
-        self.home = Path(os.environ.get("LANTERN_HOME", base / "data")).resolve()
+        self.home = safe_paths.local_path(
+            os.environ.get("LANTERN_HOME", base / "data"), missing=True
+        )
         self.home.mkdir(parents=True, exist_ok=True)
         with self.db() as db:
             db.executescript("""
@@ -175,6 +177,11 @@ class Store:
 
     @contextmanager
     def db(self):
+        safe_paths.local_path(self.home)
+        for suffix in ("", "-journal", "-shm", "-wal"):
+            safe_paths.local_path(
+                self.home / ("lantern.db" + suffix), root=self.home, missing=True
+            )
         with closing(sqlite3.connect(self.home / "lantern.db", timeout=15)) as db, db:
             yield db
 
@@ -225,7 +232,7 @@ class Store:
             ]
 
     def scan(self, root, exclude, progress, cancelled):
-        from .core import scan
+        from .core import LONG_LINE, scan
 
         root = project(root)
         history = self.history(root)
@@ -239,6 +246,14 @@ class Store:
             scan = scan_pack
         snapshot = scan(target, exclude, old, progress, cancelled)
         del old
+        if not snapshot.get("complete", True):
+            if any(LONG_LINE in r["errors"] for r in snapshot["files"].values()):
+                raise safe_paths.InputLimitError(
+                    "文本行超出 1 MiB，请排除后重试 / Line exceeds 1 MiB. Snapshot not saved."
+                )
+            raise ValueError(
+                "部分文件读取失败，请重试 / Incomplete scan. Snapshot not saved."
+            )
         snapshot["created"] = stamp()
         body = pack(snapshot, cancelled)
         if cancelled():
@@ -263,8 +278,15 @@ class Store:
         cache_log=None,
         automatic=False,
         progress=lambda *_: None,
+        approval=None,
     ):
         root = project(root)
+        if not log:
+            if not isinstance(approval, launch.Plan):
+                raise ValueError("请先确认启动 / Review this launch first")
+            approval.consume(self.home, root, snapshot, engine, enhanced, automatic)
+        elif approval is not None:
+            raise ValueError("导入模式无需启动 / Unexpected launch during import")
         if automatic and log:
             raise ValueError(
                 "自动试玩需要启动副本 / Cannot import during automatic play"
@@ -277,25 +299,25 @@ class Store:
         previous = [current_run(snapshot, r) for r in self.runs(root)]
         method = "log"
         start = stamp()
-        with tempfile.TemporaryDirectory(
-            dir=self.home, ignore_cleanup_errors=True
-        ) as tmp:
+        with nullcontext() if log else launch.workspace(self.home, approval) as tmp:
             code = None
             stopped = False
             capture = None
             env = children.safe_env()
             if log:
-                path = Path(log)
-                if enhanced and not cache_log:
-                    raise ValueError("请选择同局采样文件 / Choose the matching TSV")
-                if enhanced and not path.is_file():
-                    raise ValueError("找不到日志 / Missing log")
+                path = launch.regular(log)
+                if enhanced:
+                    if not cache_log:
+                        raise ValueError("请选择同局采样文件 / Choose the matching TSV")
+                    cache_log = launch.regular(cache_log)
             else:
-                path = Path(tmp) / "capture.log"
+                owner = launch.directory_id(tmp)
+                path = tmp / "capture.log"
                 if enhanced:
                     capture, env = prepare(
                         self.home, root, snapshot, previous, cancelled
                     )
+                    capture_id = launch.directory_id(capture)
                     path = capture / "capture.log"
                     cache_log = capture / "cache.tsv"
                 target = root
@@ -309,16 +331,30 @@ class Store:
                         env,
                         cancelled,
                         progress,
+                        approval,
                     )
+                approval.verify_scripts(target, cancelled)
                 if cancelled():
                     raise InterruptedError
+                approval.verify()
                 args = launch_args(target, snapshot, engine, path)
-                console = Path(tmp) / "console.log"
+                if (
+                    Path(args[0]) != approval.executable
+                    or Path(target) != approval.target
+                    or launch.directory_id(tmp) != owner
+                    or (capture and launch.directory_id(capture) != capture_id)
+                    or safe_paths.local_path(path, missing=True).exists()
+                ):
+                    raise safe_paths.UnsafePath(
+                        "目标有变化，请重新确认 / Review launch again"
+                    )
+                console = safe_paths.local_path(tmp / "console.log", missing=True)
                 with (
-                    console.open("wb") as output,
+                    console.open("xb") as output,
                     subprocess.Popen(
                         args,
                         cwd=Path(target) if method == "godot" else Path(args[0]).parent,
+                        shell=False,
                         env=env,
                         stdin=subprocess.DEVNULL,
                         stdout=output,
@@ -338,14 +374,33 @@ class Store:
                             pass
                     code = proc.wait()
                 stopped = stopped or getattr(proc, "_lantern_forced", False)
-                if method == "sts2" and not stopped and code == 0:
-                    keep_state(self.home, root, Path(tmp))
+                if launch.directory_id(tmp) != owner or (
+                    capture and launch.directory_id(capture) != capture_id
+                ):
+                    raise safe_paths.UnsafePath(
+                        "测试目录已更换 / Rehearsal directory changed"
+                    )
+                path = safe_paths.local_path(path, missing=True)
                 if not path.exists() or not path.stat().st_size:
+                    path = launch.regular(console)
                     if capture:
-                        path = capture / "console.log"
-                        console.replace(path)
-                    else:
-                        path = console
+                        path = safe_paths.local_path(
+                            capture / "console.log", missing=True
+                        )
+                        with (
+                            safe_paths.checked_input(
+                                console, limit=256 * 1024**2
+                            ) as src,
+                            path.open("xb") as dest,
+                        ):
+                            total = 0
+                            while block := src.read(1024**2):
+                                total += len(block)
+                                if total > 256 * 1024**2:
+                                    raise safe_paths.InputLimitError(
+                                        "运行日志超限 / Log too large"
+                                    )
+                                dest.write(block)
             info = parse_log(path, snapshot, cancelled if log else lambda: False)
             if enhanced:
                 info["enhanced"] = True
@@ -355,7 +410,11 @@ class Store:
                     merge(
                         info, snapshot, cache_log, cancelled if log else lambda: False
                     )
-                except InterruptedError:
+                except (
+                    InterruptedError,
+                    safe_paths.InputLimitError,
+                    safe_paths.UnsafePath,
+                ):
                     raise
                 except (OSError, ValueError):
                     if log:
@@ -363,6 +422,8 @@ class Store:
                     info["warnings"].append(
                         "探针未返回有效采样，已保留普通日志 / Probe unavailable, log only"
                     )
+            if method == "sts2" and not stopped and code == 0:
+                keep_state(self.home, root, tmp)
             if stopped or code:
                 info["warnings"].append("运行中断 / Interrupted, exit " + str(code))
             if log:
@@ -388,13 +449,16 @@ class Store:
                 source="import" if log else "launch",
                 exit_code=code,
             )
-        if Path(tmp).exists():
+        if tmp is not None and os.path.lexists(tmp):
             info["warnings"].append(
                 "临时目录待清理 / Cleanup pending · " + Path(tmp).name
             )
+        body = pack(info, cancelled if log else lambda: False)
+        if log and cancelled():
+            raise InterruptedError
         with self.db() as db:
             info["id"] = db.execute(
-                "INSERT INTO sessions(root,body) VALUES (?,?)", (root, pack(info))
+                "INSERT INTO sessions(root,body) VALUES (?,?)", (root, body)
             ).lastrowid
         return info
 
@@ -411,24 +475,32 @@ BANK = re.compile(r"FMOD Sound System: LOADING BANK res://(banks/[^:]+\.bank)")
 ATLAS = re.compile(r"\[INFO\] AtlasManager: Loaded (\w{1,128}) with \d+ sprites")
 SPRITE = re.compile(r"images/atlases/(\w+)\.sprites/.+\.tres")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+LOG_BYTES = 256 << 20
+LOG_LINES = 2_000_000
+LOG_WIDTH = 1 << 20
+LOG_KEYS = 500_000
+LOG_KEY_BYTES = 64 << 20
 
 
 def parse_log(path, snapshot, cancelled=lambda: False):
+    if cancelled():
+        raise InterruptedError()
     files = snapshot["files"]
-    aliases = {p.removeprefix("res://"): v for p, v in snapshot["aliases"].items()}
+    aliases = aliases_for(snapshot)
     index = {}
-    for p in (*files, *aliases):
+    for i, p in enumerate((*files, *aliases)):
+        if i % 1024 == 0 and cancelled():
+            raise InterruptedError()
         folded = p.casefold()
         target = aliases.get(p, p)
         if index.setdefault(folded, target) != target:
             index[folded] = None
-    index.update(
-        {
-            v["uid"]: p
-            for p, v in files.items()
-            if v.get("uid") and "Duplicate UID" not in v["errors"]
-        }
-    )
+    for p, row in files.items():
+        uid = row.get("uid")
+        if uid and (
+            "Duplicate UID" in row.get("errors", ()) or index.setdefault(uid, p) != p
+        ):
+            index[uid] = None
     resident = set()
     completed = set()
     attempts = set()
@@ -440,73 +512,82 @@ def parse_log(path, snapshot, cancelled=lambda: False):
     banks = set()
     atlases = {}
     grouped = set()
+    keys = set()
+    key_bytes = 0
     unknown = errors = bad = 0
     header = False
-    if path.exists():
-        with path.open("rb") as src:
-            while line := src.readline(1024 * 1024):
-                if cancelled():
-                    raise InterruptedError()
-                text = ANSI.sub("", line.decode("utf-8", "replace")).strip()
-                header |= "Godot Engine v4." in text or "MegaDot v4." in text
-                errors += int("ERROR:" in text or "CRASH" in text)
-                bad += int("\ufffd" in text or len(line) >= 1024 * 1024)
-                if bank := BANK.fullmatch(text):
-                    if bank[1] in files:
-                        banks.add(bank[1])
-                    continue
-                if atlas := ATLAS.fullmatch(text):
-                    if len(atlases) < 4096:
-                        atlases.setdefault(atlas[1], 0)
-                    continue
-                done = DONE.search(text)
-                held = RESIDENT.match(text)
-                failure = FAIL.search(text)
-                match = failure or done or held or START.search(text)
-                if match:
-                    raw = match[1].removeprefix("res://").replace("\\", "/")
-                    if held:
-                        raw = raw.partition("::")[0]
-                    if failure:
-                        raw = raw.rstrip(".'\"")
-                    target = aliases.get(
-                        raw, raw if raw in files else index.get(raw.casefold())
-                    )
-                    if target in files:
-                        if failure:
-                            failed.add(target)
-                            blocked.add(raw)
-                            active.discard(raw)
-                        elif done:
-                            if raw not in blocked and raw not in overlapping:
-                                completed.add(target)
-                            active.discard(raw)
-                        elif held:
-                            resident.add(target)
-                        else:
-                            if raw in active:
-                                overlapping.add(raw)
-                            else:
-                                blocked.discard(raw)
-                                overlapping.discard(raw)
-                            active.add(raw)
-                            attempts.add(target)
+    for line in safe_paths.rows(
+        path, cancelled, size=LOG_BYTES, count=LOG_LINES, width=LOG_WIDTH
+    ):
+        text = ANSI.sub("", line.decode("utf-8", "replace")).strip()
+        header |= "Godot Engine v4." in text or "MegaDot v4." in text
+        errors += int("ERROR:" in text or "CRASH" in text)
+        bad += int("\ufffd" in text)
+        if bank := BANK.fullmatch(text):
+            if bank[1] in files:
+                banks.add(bank[1])
+            continue
+        if atlas := ATLAS.fullmatch(text):
+            if len(atlases) < 4096:
+                atlases.setdefault(atlas[1], 0)
+            continue
+        # Try one prefix only so malformed repeated starts stay linear.
+        start = text.find("Completed load for: '")
+        done = DONE.match(text, start) if start >= 0 else None
+        held = RESIDENT.match(text)
+        failure = FAIL.search(text)
+        match = failure or done or held or START.search(text)
+        if match:
+            raw = match[1].removeprefix("res://").replace("\\", "/")
+            if held:
+                raw = raw.partition("::")[0]
+            if failure:
+                raw = raw.rstrip(".'\"")
+            target = aliases.get(
+                raw, raw if raw in files else index.get(raw.casefold())
+            )
+            if target in files:
+                if raw not in keys:
+                    keys.add(raw)
+                    key_bytes += len(raw.encode("utf8"))
+                    if len(keys) > LOG_KEYS or key_bytes > LOG_KEY_BYTES:
+                        raise safe_paths.InputLimitError(
+                            "日志路径超限 / Too many distinct log paths"
+                        )
+                if failure:
+                    failed.add(target)
+                    blocked.add(raw)
+                    active.discard(raw)
+                elif done:
+                    if raw not in blocked and raw not in overlapping:
+                        completed.add(target)
+                    active.discard(raw)
+                elif held:
+                    resident.add(target)
+                else:
+                    if raw in active:
+                        overlapping.add(raw)
                     else:
-                        unknown += 1
-                        if (
-                            len(unmatched) < 4096
-                            and len(raw) <= 1024
-                            and match[1].startswith("res://")
-                            and normalize(raw) == raw
-                        ):
-                            if (
-                                (sprite := SPRITE.fullmatch(raw))
-                                and sprite[1] in atlases
-                                and raw not in grouped
-                            ):
-                                grouped.add(raw)
-                                atlases[sprite[1]] += 1
-                            unmatched.add(raw)
+                        blocked.discard(raw)
+                        overlapping.discard(raw)
+                    active.add(raw)
+                    attempts.add(target)
+            else:
+                unknown += 1
+                if (
+                    len(unmatched) < 4096
+                    and len(raw) <= 1024
+                    and match[1].startswith("res://")
+                    and normalize(raw) == raw
+                ):
+                    if (
+                        (sprite := SPRITE.fullmatch(raw))
+                        and sprite[1] in atlases
+                        and raw not in grouped
+                    ):
+                        grouped.add(raw)
+                        atlases[sprite[1]] += 1
+                    unmatched.add(raw)
     resident -= failed
     seen = completed | resident
     warnings = []

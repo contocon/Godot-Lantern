@@ -1,0 +1,382 @@
+"""Local, inert fixtures for launch consent and temporary-directory ownership."""
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QMimeData, Qt, QTimer, QUrl
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QInputDialog,
+    QLabel,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+)
+
+from lantern import launch, main, play, service, ui
+from lantern.enhanced import profile
+
+
+@pytest.fixture
+def rehearsal(tmp_path, monkeypatch):
+    monkeypatch.setenv("LANTERN_HOME", str(tmp_path / "提灯 数据"))
+    root = tmp_path / "可信 测试"
+    root.mkdir()
+    (root / "project.godot").write_text('[application]\nconfig/name="<b>Demo</b>"\n')
+    (root / "a.svg").write_text("<svg/>")
+    exe = tmp_path / "Godot.exe"
+    exe.write_bytes(b"inert")
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append("started")
+        raise AssertionError("Unexpected launch")
+
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    yield root, exe
+    assert not calls
+
+
+@pytest.fixture
+def viewer(rehearsal, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    w = ui.Window()
+    w.failures = []
+    monkeypatch.setattr(w, "error", w.failures.append)
+    monkeypatch.setattr(
+        QInputDialog, "getText", lambda *a, **kw: ("<b>sample</b>", True)
+    )
+    w.db.set_setting("engine", str(rehearsal[1]))
+    w.setAttribute(Qt.WA_DontShowOnScreen)
+    w.resize(890, 448)
+    w.show()
+    try:
+        yield w
+    finally:
+        if w.job:
+            w.job.requestInterruption()
+            settle(w)
+        w.close()
+        app.processEvents()
+
+
+def settle(w):
+    deadline = time.monotonic() + 20
+    while w.job and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert not w.job
+
+
+def test_static_cli_drop_history_and_import(
+    viewer, rehearsal, synthetic_sts, tmp_path, monkeypatch
+):
+    root, exe = rehearsal
+    w = viewer
+    log = tmp_path / "source.log"
+    tsv = tmp_path / "source.tsv"
+    log.write_text("Completed load for: 'res://a.svg'\n")
+    tsv.write_text("1\tres://a.svg\n1\t#\t2\t0\n")
+    originals = {
+        p: p.read_bytes() for p in [log, tsv, exe, *root.iterdir(), synthetic_sts]
+    }
+    app = QApplication.instance()
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "argv", ["Lantern", str(root / "project.godot")])
+        patch.setattr(main, "QApplication", lambda argv: app)
+        patch.setattr(app, "exec", lambda: 0)
+        patch.setattr(main, "Window", lambda: w)
+        assert main.main() == 0
+    settle(w)
+    assert w.raw["name"] == "<b>Demo</b>"
+
+    class Drop:
+        data = QMimeData()
+        accepted = False
+
+        def mimeData(self):
+            return self.data
+
+        def acceptProposedAction(self):
+            self.accepted = True
+
+    drop = Drop()
+    drop.data.setUrls([QUrl.fromLocalFile(str(synthetic_sts))])
+    w.dropEvent(drop)
+    settle(w)
+    assert drop.accepted and w.packed
+    w.projects.activated.emit(w.projects.findData(str(root)))
+    settle(w)
+    assert w.root == str(root)
+    choices = iter([str(log), str(log), str(tsv)])
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (next(choices), ""))
+    for enhanced in [False, True]:
+        w.enhanced.setChecked(enhanced)
+        w.importbtn.click()
+        settle(w)
+    assert not w.failures and len(w.db.runs(root)) == 2
+    assert "<b>sample</b>" in w.runinfo.toPlainText()
+    assert w.sessions.topLevelItem(0).toolTip(0) == ""
+    assert all(
+        item.textFormat() == Qt.PlainText
+        for item in w.findChildren(QLabel)
+        if "<b>" in item.text()
+    )
+    assert all(path.read_bytes() == data for path, data in originals.items())
+    assert not (w.db.home / "profiles").exists()
+
+
+def test_cancel_close_and_keyboard(viewer, rehearsal, synthetic_sts, monkeypatch):
+    w = viewer
+    monkeypatch.setattr(
+        QFileDialog,
+        "getOpenFileName",
+        lambda *_: (str(synthetic_sts.with_suffix(".exe")), ""),
+    )
+    observed = []
+
+    def reject():
+        dialog = QApplication.activeModalWidget()
+        focus = dialog.focusWidget()
+        text = (
+            dialog.text()
+            if isinstance(dialog, QMessageBox)
+            else dialog.findChild(QPlainTextEdit).toPlainText()
+        )
+        observed.append((focus.text() if isinstance(focus, QPushButton) else "", text))
+        if len(observed) % 2:
+            QTest.keyClick(dialog, Qt.Key_Return)
+        else:
+            dialog.close()
+
+    for source in (rehearsal[0], synthetic_sts):
+        w.open_project(source)
+        settle(w)
+        for btn, enhanced in (
+            (w.playbtn, False),
+            (w.testbtn, False),
+            (w.testbtn, True),
+        ):
+            w.enhanced.setChecked(enhanced)
+            QTimer.singleShot(0, reject)
+            btn.click()
+            settle(w)
+            assert not w.failures and not w.db.runs(source)
+        w.language()
+    assert [s for s, _ in observed] == ["取消"] * 3 + ["Cancel"] * 3
+    assert "dotnet.exe" in observed[3][1] and "SlayTheSpire2.exe" in observed[3][1]
+    assert "Godot.exe" in observed[0][1] and "play" in observed[0][1]
+    assert not (w.db.home / "profiles").exists()
+
+
+def test_replaced_after_ui_acceptance(viewer, rehearsal, monkeypatch):
+    root, exe = rehearsal
+    console = exe.with_name("Godot_console.exe")
+    console.touch()
+    w = viewer
+    w.db.set_setting("engine", str(console))
+    w.open_project(root)
+    settle(w)
+
+    def accept(dialog):
+        assert str(exe) in dialog.findChild(QPlainTextEdit).toPlainText()
+        exe.write_bytes(b"other")
+        return QDialog.Accepted
+
+    monkeypatch.setattr(QDialog, "exec", accept)
+    w.playbtn.click()
+    settle(w)
+    assert w.failures and not w.db.runs(root)
+    assert not (w.db.home / "profiles").exists()
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["project", "manual-probe", "godot", "pck", "adapter", "compiler", "metadata"],
+)
+def test_bound_to_target_and_mode(rehearsal, synthetic_sts, mode):
+    root, exe = rehearsal
+    if mode in ("pck", "adapter", "compiler", "metadata"):
+        root, exe = synthetic_sts, synthetic_sts.with_suffix(".exe")
+    db = service.Store()
+    snap = db.scan(root, [], lambda *_: None, lambda: False)
+    options = {
+        "automatic": mode in ("godot", "adapter", "compiler", "metadata"),
+        "enhanced": mode == "manual-probe",
+    }
+    plan = launch.review(db.home, root, snap, exe, **options)
+    target = {
+        "pck": root,
+        "adapter": exe,
+        "compiler": plan.host,
+        "metadata": root.parent / "release_info.json",
+        "godot": root / "project.godot",
+    }.get(mode, exe)
+    # Same length and timestamp, different bytes.
+    before = target.stat()
+    target.write_bytes(b"x" * before.st_size)
+    os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+    with pytest.raises(ValueError, match="changed"):
+        db.trace(root, snap, "test", exe, "", lambda: False, approval=plan, **options)
+    assert not plan.tmp.exists() and not db.runs(root)
+    assert not (db.home / "profiles").exists()
+
+
+def test_approval_is_single_use(rehearsal):
+    root, exe = rehearsal
+    db = service.Store()
+    snap = db.scan(root, [], lambda *_: None, lambda: False)
+    review = launch.review(db.home, root, snap, exe)
+    with pytest.raises(ValueError):
+        db.trace(root, snap, "", exe, "", lambda: False)
+    with pytest.raises(ValueError):
+        db.trace(root, snap, "", exe, "", lambda: False, enhanced=True, approval=review)
+    with pytest.raises(ValueError, match="confirmation"):
+        db.trace(root, snap, "", exe, "", lambda: False, approval=review)
+    assert not db.runs(root) and not review.tmp.exists()
+
+
+def test_workspace_replacement_is_preserved(rehearsal):
+    root, exe = rehearsal
+    db = service.Store()
+    snap = db.scan(root, [], lambda *_: None, lambda: False)
+    plan = launch.review(db.home, root, snap, exe)
+    with launch.workspace(db.home, plan) as tmp:
+        tmp.rename(tmp.with_name("moved"))
+        tmp.mkdir()
+        sentinel = tmp / "sentinel"
+        sentinel.write_text("preserve")
+    assert sentinel.read_text() == "preserve"
+
+
+def test_copy_and_save_failures_preserve_both_generations(
+    rehearsal, synthetic_sts, monkeypatch
+):
+    root = synthetic_sts
+    db = service.Store()
+    snap = db.scan(root, [], lambda *_: None, lambda: False)
+    state = profile(db.home, root) / "local-save"
+    backup = state.with_name("local-save.previous")
+    for index, folder in enumerate([state, backup, root.parent / "SAVE"]):
+        folder.mkdir(parents=True)
+        (folder / "sentinel").write_text(str(index))
+    plan = launch.review(db.home, root, snap, root.with_suffix(".exe"), automatic=True)
+    with monkeypatch.context() as patch:
+
+        def fail_copy(*args):
+            raise OSError("copy failure")
+
+        patch.setattr(play, "_write_copy", fail_copy)
+        with pytest.raises(OSError, match="copy failure"):
+            db.trace(
+                root,
+                snap,
+                "",
+                plan.engine,
+                "",
+                lambda: False,
+                automatic=True,
+                approval=plan,
+            )
+    assert not plan.tmp.exists()
+    generated = plan.tmp / "play/SAVE"
+    generated.mkdir(parents=True)
+    (generated / "sentinel").write_text("new")
+    rename = Path.rename
+
+    def fail_commit(folder, target):
+        if folder == generated:
+            raise PermissionError("save blocked")
+        return rename(folder, target)
+
+    monkeypatch.setattr(Path, "rename", fail_commit)
+    with pytest.raises(PermissionError):
+        play.keep_state(db.home, root, plan.tmp)
+    for index, folder in enumerate([state, backup, root.parent / "SAVE"]):
+        assert (folder / "sentinel").read_text() == str(index)
+
+
+def test_failing_compiler_never_launches_game(rehearsal, synthetic_sts, monkeypatch):
+    db = service.Store()
+    snap = db.scan(synthetic_sts, [], lambda *_: None, lambda: False)
+    plan = launch.review(
+        db.home, synthetic_sts, snap, synthetic_sts.with_suffix(".exe"), automatic=True
+    )
+    events = []
+
+    class Failed:
+        returncode = 1
+
+        def __init__(self, args, **kwargs):
+            events.append(args)
+            assert (
+                not kwargs["shell"]
+                and kwargs["env"]["DOTNET_CLI_TELEMETRY_OPTOUT"] == "1"
+            )
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def poll(self):
+            return 1
+
+        def wait(self, timeout=None):
+            return 1
+
+    monkeypatch.setattr(subprocess, "Popen", Failed)
+    with pytest.raises(RuntimeError, match="build failed"):
+        db.trace(
+            synthetic_sts,
+            snap,
+            "",
+            plan.engine,
+            "",
+            lambda: False,
+            approval=plan,
+            automatic=True,
+        )
+    assert len(events) == 1 and events[0][:2] == [str(plan.host), "build"]
+    assert not plan.tmp.exists() and not db.runs(synthetic_sts)
+    assert not (profile(db.home, synthetic_sts) / "local-save").exists()
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_script_changed_before_launch(rehearsal, automatic):
+    root, exe = rehearsal
+    script = root / "main.gd"
+    script.write_text("# original")
+    db = service.Store()
+    snap = db.scan(root, [], lambda *_: None, lambda: False)
+    plan = launch.review(db.home, root, snap, exe, automatic=automatic)
+    script.write_text("# modified")
+    with pytest.raises(ValueError, match="Project code changed"):
+        db.trace(
+            root, snap, "", exe, "", lambda: False, approval=plan, automatic=automatic
+        )
+    assert not db.runs(root) and not plan.tmp.exists()
+    assert not (root / "lantern_probe.gd").exists()
+    assert script.read_text() == "# modified"
+
+
+def test_missing_configured_engine_stays_static(viewer, rehearsal, monkeypatch):
+    root, exe = rehearsal
+    w = viewer
+    w.open_project(root)
+    settle(w)
+    exe.unlink()
+    monkeypatch.setattr(
+        service, "find_engine", lambda: pytest.fail("Unexpected fallback")
+    )
+    w.playbtn.click()
+    assert len(w.failures) == 1 and not w.job
+    assert not w.db.runs(root)

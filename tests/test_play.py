@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from lantern import play, service
+from lantern import launch, play, service
 
 
 def test_automatic_without_manual_probe(tmp_path, monkeypatch):
@@ -53,7 +53,14 @@ def test_automatic_without_manual_probe(tmp_path, monkeypatch):
     monkeypatch.setattr(service.subprocess, "Popen", Child)
     for added in (1, 0):
         run = store.trace(
-            root, snapshot, "demo", exe, None, lambda: False, automatic=True
+            root,
+            snapshot,
+            "demo",
+            exe,
+            None,
+            lambda: False,
+            automatic=True,
+            approval=launch.review(store.home, root, snapshot, exe, automatic=True),
         )
         assert run["added"] == added and run["method"] == "godot"
     result = service.analyze(snapshot, store.runs(root))
