@@ -1,5 +1,9 @@
 # Godot Lantern · 提灯
 
+**Windows 安装版**　运行 Setup.exe，选择当前用户可写的空目录。升级请先退出提灯并选择原安装目录。运行安装目录内的 unins000.exe 可卸载。默认保留 data 中的记录。便携版直接解压使用。
+
+Windows 10/11 x64 · 使用系统 VC++ v14 运行库。请先阅读并同意 [Windows 附加条款](packaging/windows/WINDOWS-TERMS.txt)。[第三方声明及 LGPLv3 源码](THIRD_PARTY.md) · [重组说明](RELINK.md)
+
 面向 Godot 4 的 Windows 离线资源分析工具。当前版本 v0.4.1。[English](README.md)
 
 [![MITNC-1.0 · No Claude](https://img.shields.io/badge/MITNC--1.0-No%20Claude-b52b32.svg)](LICENSE)

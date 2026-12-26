@@ -24,3 +24,6 @@ releases/
 .env*
 **/obj/
 **/bin/
+
+.release-tools/
+Lantern-Pack.exe

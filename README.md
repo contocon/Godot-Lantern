@@ -1,5 +1,9 @@
 # Godot Lantern · 提灯
 
+**Windows setup**　Run the setup EXE and choose an empty writable folder. Close Lantern and select its existing installation to update. Run unins000.exe in that folder to uninstall. Local data is retained. The portable ZIP can be unpacked directly.
+
+Windows 10/11 x64 · Requires the system Visual C++ v14 runtime. [Windows conditions](packaging/windows/WINDOWS-TERMS.txt) · [Third-party notices and LGPLv3 sources](THIRD_PARTY.md) · [Rebuilding](RELINK.md)
+
 Windows x64 · v0.4.1 · [简体中文](README.zh-CN.md)
 
 [![MITNC-1.0 · No Claude](https://img.shields.io/badge/MITNC--1.0-No%20Claude-b52b32.svg)](LICENSE)

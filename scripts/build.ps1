@@ -1,12 +1,14 @@
-param([switch]$SkipInstall, [string]$GameCopy)
+param([switch]$SkipInstall, [string]$GameCopy, [string]$ReleaseStage, [string]$PythonHome)
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot)
 $env:PYTHONPATH = "$pwd\src"
 $env:PYINSTALLER_CONFIG_DIR = "$pwd\build\cache"
 $env:TMP = $env:TEMP = "$pwd\build\tmp"
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
-$python = "$pwd\.venv\Scripts\python.exe"
+if (!$PythonHome) { $PythonHome = "$pwd\.venv" }
+$python = "$PythonHome\Scripts\python.exe"
 if (!(Test-Path $python)) {
+    if ($ReleaseStage) { throw "Release environment missing" }
     py -3.13 -m venv .venv
     if ($LASTEXITCODE) {throw "venv"}
 }
@@ -30,11 +32,19 @@ if ($GameCopy) {
     & ./probes/sts2/build.ps1 -GameCopy $GameCopy -Output "$stage/probe"
     Copy-Item -LiteralPath "$stage/probe/LanternProbe/LanternProbe.dll" -Destination "$app/probes/sts2/"
 }
-Copy-Item ".venv\Lib\site-packages\pyside6_essentials-*.dist-info\sboms\pyside6-essentials-*.cdx.json" "$app\licenses\PySide6.cdx.json"
+Copy-Item "$PythonHome\Lib\site-packages\pyside6_essentials-*.dist-info\sboms\pyside6-essentials-*.cdx.json" "$app\licenses\PySide6.cdx.json"
 $base = & $python -c "import sys;print(sys.base_prefix)"
 Copy-Item "$base\LICENSE.txt" "$app\licenses\Python.txt"
-Copy-Item ".venv\Lib\site-packages\pyinstaller-*.dist-info\licenses\COPYING.txt" "$app\licenses\PyInstaller.txt"
+Copy-Item "$PythonHome\Lib\site-packages\pyinstaller-*.dist-info\licenses\COPYING.txt" "$app\licenses\PyInstaller.txt"
 Copy-Item examples $app -Recurse -Exclude '.godot','__pycache__','*.pyc'
+$filtered = "$stage\filtered\Godot-Lantern"
+Invoke-BuildPython scripts/stage_windows.py $app $filtered
+$app = $filtered
+if ($ReleaseStage) {
+    if (Test-Path -LiteralPath $ReleaseStage) { throw "Release stage already exists" }
+    Copy-Item -LiteralPath $app -Destination $ReleaseStage -Recurse
+    return
+}
 New-Item -ItemType Directory -Force dist | Out-Null
 $out = "dist\Godot-Lantern"
 if (Test-Path $out) {
@@ -44,5 +54,5 @@ if (Test-Path $out) {
     Move-Item -LiteralPath $out -Destination "$stage\previous"
 }
 Move-Item -LiteralPath $app -Destination $out
-Compress-Archive -Path $out -DestinationPath dist/Godot-Lantern-0.4.1-win64.zip -Force
-Get-FileHash dist/Godot-Lantern-0.4.1-win64.zip
+Compress-Archive -Path $out -DestinationPath dist/Godot-Lantern-0.4.1-beta-mitnc-win64.zip -Force
+Get-FileHash dist/Godot-Lantern-0.4.1-beta-mitnc-win64.zip

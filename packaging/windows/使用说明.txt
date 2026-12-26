@@ -1,0 +1,26 @@
+﻿提灯 v0.4.1 Beta · Windows 10/11 x64
+
+运行或转发前请阅读并同意 WINDOWS-TERMS.txt 中关于 Python 内嵌微软代码的附加条件。
+提灯及 Beacon 自有内容采用 MITNC-1.0。Qt、PySide6、Shiboken6 6.12.1 采用 LGPLv3。
+第三方许可、可编辑源文件与重组方法见 THIRD_PARTY.md 和 RELINK.md。
+可在同一下载目录免费获取提灯源码和 Qt 对应源码。
+
+免装 Python。若提示缺少 MSVCP140 或 VCRUNTIME140，请从微软获取 VC++ v14 x64 运行库。
+https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
+
+1. 安装版可直接启动。升级时退出提灯并选回原安装目录，卸载请运行安装目录里的 unins000.exe，data 将保留。
+   便携版请把整个 ZIP 解压到可写目录，保留 _internal、examples、probes 和 licenses。
+2. 双击 Godot-Lantern.exe，首次使用默认中文，可在左侧切换 English。
+   已自带 Python 运行环境。扫描工程、分析 PCK 或导入日志可以直接使用。
+3. 想体验自动追踪，可将 examples\beacon\project.godot 拖进窗口。
+   点击「试玩并分析」，按提示选择本机 Godot 4 标准版 EXE（验收用 4.7）。
+   仅运行可信工程。确认后提灯创建测试副本，自动接入探针。
+   等示例显示 Passed 后关闭示例窗口，在提灯查看记录。
+4. 《杀戮尖塔 2》探针位于 probes\sts2，适配 Windows v0.113.0。
+   首次启用见 docs\enhanced.md。请自行提供游戏副本。包内没有游戏和 Godot 引擎。
+
+默认数据目录为程序旁的 data，可用 LANTERN_HOME 指定位置。升级前备份 data。
+分享时保留许可、配套源码和下载条款。请勿打包用过的目录，以免带出路径、日志或存档。
+运行工程时仍须留意联网行为及固定路径写入。请自行复核资源用途。
+
+许可见 LICENSE，第三方组件见 THIRD_PARTY.md 和 licenses。
