@@ -1,10 +1,12 @@
-"""Build an isolated Windows release from the local project. No upload step."""
-from pathlib import Path
+"""Build a reviewed local Windows release. No upload, editable install or skip option."""
+import argparse
 import datetime
 import hashlib
 import html
-import importlib.metadata as metadata
+import io
+import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -13,119 +15,104 @@ import tempfile
 import tomllib
 import zipfile
 
-from stage_windows import excluded
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "scripts"))
+from locked_env import clean_env, load_lock, safe_path
+from release_checks import (archive, check_private, digest, exact, hashes, manifest,
+                            nameset, require, verify_app, verify_archive)
+
 TOOLS = ROOT / ".release-tools"
-ISCC = TOOLS / "Inno/ISCC.exe"
 QT = TOOLS / "Qt-6.12.1-source-archives.zip"
-PROBE = TOOLS / "LanternProbe.dll"
+QT_HASH = "2774b107165d95e814c2638fc981705c0b390fb9f583b2cb335e5882f788fac7"
+LICENSE_HASH = "f05f0b2c6e7c03fcec1551b6b5068427f231ce70db4e4c4cf586a9c802db9d4c"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]["version"]
 PREFIX = "Godot-Lantern-" + VERSION + "-beta-mitnc-"
 
 
-def require(expr, message):
-    if not expr:
-        raise ValueError(message)
-
-
-def digest(path):
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-def inputs():
-    require(re.fullmatch(r"\d+\.\d+\.\d+", VERSION), "版本号格式有误")
-    require(sys.version_info[:2] == (3, 13), "请使用 Python 3.13")
-    require(Path(sys.prefix).resolve() == (ROOT / ".venv").resolve(), "请按 PACKAGING.md 配置 .venv")
-    for name, v in [("PySide6-Essentials", "6.12.1"), ("shiboken6", "6.12.1"), ("pyinstaller", "6.22.3")]:
-        require(metadata.version(name) == v, "请复核依赖版本和许可证 " + name)
-    for f, h in [
-        (ISCC, "e0f9f1dc32032650c6629f6dee41eb6d20ba140e4e3c07c25d8a24f9ba781644"),
-        (QT, "2774b107165d95e814c2638fc981705c0b390fb9f583b2cb335e5882f788fac7"),
-        (PROBE, "233aa0bd3e10b1ba50219e809762c0284633c181cf2c7a7aea589b9a6d4c1a32"),
-        (ROOT / "LICENSE", "44ca120161f46456e3d9b2138e90906c4abd4cd3cb8a70d68bd72a4dcfe873fa"),
-    ]:
-        require(f.is_file() and digest(f) == h, "文件缺失或校验失败 " + f.name)
-
-
-def checked_source():
-    listing = ROOT / "installer/release-files.txt"
-    names = listing.read_text("utf8").splitlines()
-    require(names == sorted(set(names)), "源码清单应排序且无重复")
-    for name in names:
-        p = ROOT / name
-        require(p.resolve() == p and p.is_file() and p.is_relative_to(ROOT)
-                and "\\" not in name and ":" not in name and ".." not in p.parts,
-                "请复核源码清单 " + name)
-        require(p.suffix.lower() not in {".exe", ".dll", ".env", ".log", ".zip", ".db", ".pck", ".save", ".pyc", ".pdb"},
-                "禁止包含该文件 " + name)
-        check_private(p)
-    for folder in ["src", "probes", "assets", "docs", "examples", "tests", "packaging", "installer", "scripts"]:
-        for path in (ROOT / folder).rglob("*"):
-            if any(x in path.parts for x in ("__pycache__", ".godot", "obj", "bin")) or any(x.endswith(".egg-info") for x in path.parts) or path.suffix == ".pyc":
-                continue
-            if path.is_file():
-                require(path.relative_to(ROOT).as_posix() in names, "请审核并更新源码白名单 " + path.name)
-    return names
-
-
-def check_private(path):
-    data = path.read_bytes()
-    secret = rb"(?i)(?:gh[pousr]_[\w-]{30,}|github_pat_[\w-]{30,}|sk-[\w-]{32,}|AIza[\w-]{32}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|https?://[^\s/:]+:[^\s/@]+@[^\s/]+|[a-z]:[\\/]users[\\/][^\s/\\]+[\\/])"
-    for v in (os.environ.get("USERPROFILE"), str(ROOT), str(ROOT.parent)):
-        if v:
-            for enc in ("utf8", "utf-16-le"):
-                require(v.encode(enc).lower() not in data.lower(), "发现本地路径 " + path.name)
-    if path.suffix.lower() not in {".exe", ".dll", ".pyd", ".png", ".qm", ".zip"}:
-        # The synthetic redaction fixture is the only allowed sample local path.
-        clean = data.replace(b"C:\\Users\\private\\file", b"[fixture]") if path.name == "test_service.py" else data
-        require(not re.search(secret, clean), "请检查敏感模式 " + path.name)
-
-
 def command(args, folder, log, env):
-    with log.open("wb") as output:
-        r = subprocess.run(args, cwd=folder, env=env, stdout=output, stderr=subprocess.STDOUT, check=False)
-    require(r.returncode == 0, "未完成，请查看本地日志 " + str(log.relative_to(ROOT)))
+    with log.open("xb") as output:
+        result = subprocess.run(args, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                                stdout=output, stderr=subprocess.STDOUT, check=False)
+    require(result.returncode == 0, "请查看本地日志 " + str(log.relative_to(ROOT)))
 
 
-def archive(folder, output):
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(folder.rglob("*")):
-            if f.is_file():
-                require(f.resolve()==f and not f.is_symlink(), "目录含链接")
-                z.write(f, f.relative_to(folder.parent).as_posix())
-    with zipfile.ZipFile(output) as z:
-        require(z.testzip() is None, "ZIP 校验异常")
+def git(*args):
+    git_exe = Path(os.environ["ProgramFiles"]) / "Git/cmd/git.exe"
+    system = os.environ["SystemRoot"]
+    return subprocess.check_output(
+        [str(git_exe), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL", *args],
+        cwd=ROOT, env={"SYSTEMROOT": system, "PATH": str(Path(system) / "System32"),
+                       "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                       "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0"},
+        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def prepare_app(src, work, env):
-    target = work / "payload/Godot-Lantern"
-    target.parent.mkdir()
-    command(["pwsh", "-NoProfile", "-File", str(src / "scripts/build.ps1"), "-SkipInstall",
-             "-PythonHome", sys.prefix, "-ReleaseStage", str(target)], src, work / "build.log", env)
-    files = sorted(p for p in (src/"probes/sts2").iterdir() if p.is_file())
-    require(hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest() ==
-            "79b5167a2d225fa90d39d02cbec6bf6eeac288689ba691801a9ed0708e63c1ba",
-            "探针源文件已变更，请重新编译并核对 DLL")
-    shutil.copyfile(PROBE, target / "probes/sts2/LanternProbe.dll")
-    return target
+def check_head(reviewed):
+    require(re.fullmatch("[0-9a-f]{40}", reviewed)
+            and git("rev-parse", "--verify", "HEAD").decode().strip() == reviewed, "请核对已审查的完整提交号")
+    require(not git("status", "--porcelain=v1", "-z", "--untracked-files=all",
+                    "--ignore-submodules=none"), "请先审查并提交本地改动，或在新的干净工作树打包")
 
 
-def verify_app(src, app):
-    for name in ("Godot-Lantern.exe", "probes/lantern_probe.gd", "probes/sts2/LanternProbe.dll",
-                 "licenses/Python.txt", "licenses/LGPL-3.0-only.txt", "licenses/GPL-3.0-only.txt",
-                 "qt-python-mesa/README.md", "licenses/Qt-6.12.1/README.md", "licenses/INNO-LICENSE.txt",
-                 "RELINK.md", "WINDOWS-TERMS.txt", "_internal/python313.dll", "_internal/PySide6/Qt6Core.dll"):
-        require((app/name).is_file(), "缺少组件 " + name)
-    require(digest(src/"LICENSE")==digest(app/"LICENSE"), "授权不一致")
-    for p in app.rglob("*"):
-        if p.is_file():
-            require(not excluded(p.name) and "data" not in p.relative_to(app).parts, "意外运行库或用户数据")
-            check_private(p)
+def checkout(reviewed, src):
+    check_head(reviewed)
+    entries = git("ls-tree", "-r", "-z", reviewed).split(b"\0")[:-1]
+    require(all(e.startswith(b"100644 blob ") for e in entries), "Only regular tracked files are allowed")
+    names = nameset([e.split(b"\t", 1)[1].decode() for e in entries])
+    # Extract immutable Git content. Ignore working files, editor caches and filters.
+    with zipfile.ZipFile(io.BytesIO(git("archive", "--format=zip", reviewed))) as z:
+        require(names == nameset(i.filename for i in z.infolist() if not i.is_dir()), "Unexpected Git archive")
+        approved = z.read("installer/release-files.txt").decode("utf8").splitlines()
+        require(sorted(names) == approved, "请人工复核源码清单 installer/release-files.txt")
+        for name in approved:
+            rel = Path(name)
+            require(rel.suffix.lower() not in {".exe", ".dll", ".env", ".log", ".zip", ".db", ".pck",
+                    ".save", ".pyc", ".pdb", ".tsv", ".pem", ".key"} and not
+                    set(rel.parts).intersection({"data", ".git", ".venv", ".godot", "__pycache__", "bin", "obj"}),
+                    "Refusing " + name)
+            path = src / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(z.read(name))
+            check_private(path, ROOT)
+    require(digest(src / "LICENSE") == LICENSE_HASH, "MITNC-1.0 mismatch")
+    require(re.fullmatch(r"\d+\.\d+\.\d+", VERSION)
+            and tomllib.loads((src / "pyproject.toml").read_text("utf8"))["project"]["version"] == VERSION,
+            "Invalid version")
+    return hashes(src)
 
 
-def install_exe(src, app, out, work, env):
+def compiler(src, work):
+    # Copy only the reviewed compiler and language files. Never load adjacent extras.
+    locked = manifest(src / "installer/inno.sha256")
+    folder = work / "compiler"
+    for name, expected in locked.items():
+        source, dst = safe_path(TOOLS / "Inno" / name), folder / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dst)
+        require(digest(dst) == expected, "Inno Setup mismatch: " + name)
+    exact(hashes(folder), locked, "Inno Setup")
+    return folder / "ISCC.exe"
+
+
+def build_env(work):
+    names = ("SYSTEMROOT WINDIR SYSTEMDRIVE COMSPEC PROGRAMFILES PROGRAMFILES(X86) PROGRAMW6432 "
+             "PROGRAMDATA PATHEXT PROCESSOR_ARCHITECTURE NUMBER_OF_PROCESSORS").split()
+    env = {k: v for k, v in os.environ.items() if k.upper() in names}
+    for name in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "TMP", "TEMP"):
+        env[name] = str(work)
+    pwsh = Path(os.environ["ProgramFiles"]) / "PowerShell/7/pwsh.exe"
+    if not pwsh.is_file():
+        pwsh = Path(shutil.which("pwsh.exe") or "")
+        require(pwsh.is_absolute() and digest(pwsh) ==
+                "2a6769a3330dc1084d0154bfde7d164ab750ca7f700f313f9d417c1be78b2233",
+                "PowerShell 7 required under Program Files")
+    env["PATH"] = os.pathsep.join(map(str, (pwsh.parent, Path(env["SYSTEMROOT"]) / "System32", env["SYSTEMROOT"])))
+    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", QT_QPA_PLATFORM="offscreen",
+               POWERSHELL_TELEMETRY_OPTOUT="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
+    return env, pwsh
+
+
+def install_exe(src, app, out, work, env, iscc):
     agreement = work / "agreement.txt"
     agreement.write_text("提灯 Godot Lantern  " + VERSION +
         " Beta\n\n请阅读下列条款。提灯和 Beacon 采用 MITNC-1.0。Qt、PySide6、Shiboken6 采用 LGPLv3，"
@@ -133,39 +120,15 @@ def install_exe(src, app, out, work, env):
         "配套源码和重组说明可从同一下载目录免费获取。\n\n" +
         (app / "WINDOWS-TERMS.txt").read_text("utf-8-sig") + "\n\n" +
         (app / "LICENSE").read_text("utf8"), encoding="utf-8-sig")
-    command([str(ISCC), "/Q", "/O"+str(out), "/DVersion="+VERSION, "/DPayload="+str(app),
+    command([str(iscc), "/Q", "/O"+str(out), "/DVersion="+VERSION, "/DPayload="+str(app),
              "/DAgreement="+str(agreement), str(src/"installer/setup.iss")],src,work/"compiler.log",env)
     exe=out/(PREFIX+"Setup.exe")
     require(exe.is_file() and exe.stat().st_size>10000000, "安装程序生成异常")
-    check_private(exe)
+    check_private(exe, ROOT)
     return exe
 
 
-def main():
-    print("[1/6] 核对环境、授权、发布清单和依赖", flush=True)
-    inputs()
-    names = checked_source()
-    (ROOT/"build").mkdir(exist_ok=True)
-    work=Path(tempfile.mkdtemp(prefix="r-",dir=ROOT/"build"))
-    out=work/"output"
-    out.mkdir()
-    src=work/"Godot-Lantern"
-    for name in names:
-        (src/name).parent.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(ROOT/name,src/name)
-    env = {k:v for k,v in os.environ.items() if k.upper() in
-           "SYSTEMROOT WINDIR PATH SYSTEMDRIVE COMSPEC PROGRAMDATA PROGRAMFILES PROGRAMFILES(X86) PROGRAMW6432 PATHEXT USERPROFILE APPDATA LOCALAPPDATA PROCESSOR_ARCHITECTURE NUMBER_OF_PROCESSORS".split()}
-    env.update(TEMP=str(work),TMP=str(work),PYTHONUTF8="1",PYTHONIOENCODING="utf-8",QT_QPA_PLATFORM="offscreen")
-    appsource=out/(PREFIX+"source.zip")
-    archive(src,appsource)
-    print("[2/6] 运行回归测试，构建 Windows 程序。日志位于",work.relative_to(ROOT),flush=True)
-    app=prepare_app(src, work, env)
-    print("[3/6] 检查许可证、探针、运行库与隐私",flush=True)
-    verify_app(src,app)
-    print("[4/6] 生成便携版及中文安装程序",flush=True)
-    portable=out/(PREFIX+"Portable.zip")
-    archive(app,portable)
-    setup=install_exe(src,app,out,work,env)
+def page_files(src, app, out, setup, portable, appsource):
     print("[5/6] 生成下载页和配套源码",flush=True)
     helper=(src/"installer/Start-Setup.cmd.in").read_text("ascii").replace("@@SETUP",setup.name)
     (out/"Start-Setup.cmd").write_text(helper, encoding="ascii",newline="\r\n")
@@ -183,20 +146,89 @@ def main():
         page=page.replace("@@"+key,html.escape(val))
     require("@@" not in page,"下载页缺少参数")
     (out/"index.html").write_text(page,encoding="utf8")
-    print("[6/6] 校验文件与 SHA-256",flush=True)
-    sums={f.name:digest(f) for f in sorted(out.iterdir())}
-    require(sums[QT.name]==digest(QT),"Qt 源码校验失败")
-    (out/"SHA256SUMS.txt").write_text("".join(f"{h}  {n}\n" for n,h in sums.items()), encoding="utf8")
-    dest=ROOT/"releases"/datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def run(args):
+    require(sys.flags.isolated and sys.flags.no_site and sys.version_info[:2] == (3, 13),
+            "Use CPython 3.13 with -I -S")
+    clean_env(ROOT)  # Reject caller pip overrides before constructing the child environment.
+    check_head(args.reviewed)
+    base = safe_path(ROOT / "build", missing=True)
+    base.mkdir(exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="r-", dir=base))
+    print("[1/6] 核对 Git 快照、许可、编译器及源码清单", work.relative_to(ROOT), flush=True)
+    out = work / "output"
+    out.mkdir()
+    src = work / "Godot-Lantern"
+    sources = checkout(args.reviewed, src)
+    env, pwsh = build_env(work)
+    iscc = compiler(src, work)
+    require(digest(safe_path(QT)) == QT_HASH, "Qt source mismatch")
+    appsource = out / (PREFIX + "source.zip")
+    source_entries = archive(src, appsource, sources)
+    print("[2/6] 新建环境，验证 wheel 并离线安装", flush=True)
+    venv = work / "venv"
+    setup_env = [sys.executable, "-I", "-S", "-X", "utf8", str(src / "scripts/locked_env.py"),
+                 "--dest", str(venv)]
+    if args.wheelhouse:
+        setup_env.extend(["--wheelhouse", str(safe_path(args.wheelhouse))])
+    command(setup_env, src, work / "dependencies.log", env)
+    print("[3/6] 运行完整测试并从源码构建", flush=True)
+    command([str(pwsh), "-NoProfile", "-NonInteractive", "-File", str(src / "scripts/build.ps1"),
+             "-PythonHome", str(venv), "-SkipInstall", "-StageOnly"], src, work / "build.log", env)
+    stage, = (src / "build").glob("stage-*")
+    app = stage / "filtered/Godot-Lantern"
+    shutil.copyfile(stage / "lantern.ico", src / "build/lantern.ico")
+    print("[4/6] 逐项核对依赖、许可、SBOM 和便携包", flush=True)
+    exact({name: digest(src / name) for name in sources}, sources, "Source after build")
+    payload = verify_app(src, app, ROOT, venv)
+    portable = out / (PREFIX + "Portable.zip")
+    portable_entries = archive(app, portable, payload)
+    setup = install_exe(src, app, out, work, env, iscc)
+    exact(hashes(app), payload, "Installer input")
+    page_files(src, app, out, setup, portable, appsource)
+    print("[6/6] 核对两个 ZIP、构建记录和校验值", flush=True)
+    verify_archive(appsource, source_entries)
+    verify_archive(portable, portable_entries)
+    sums = hashes(out)
+    require(set(sums) == {appsource.name, portable.name, setup.name, "Start-Setup.cmd", QT.name,
+                          "index.html", "WINDOWS-TERMS.txt", "MITNC-1.0.txt"} and sums[QT.name] == QT_HASH,
+            "Unexpected release set")
+    lock = src / "requirements/windows-py313.lock"
+    stamp = datetime.datetime.now(datetime.timezone.utc)
+    record = {"version": VERSION, "commit": args.reviewed, "utc": stamp.isoformat(),
+              "python": sys.version.split()[0], "python_sha256": digest(Path(sys._base_executable)),
+              "powershell_sha256": digest(pwsh), "inno": "7.1.1", "iscc_sha256": digest(iscc),
+              "dependencies": {k: row[0] for k, row in load_lock(lock).items()},
+              "lock_sha256": digest(lock), "source_manifest_sha256": digest(src / "installer/release-files.txt"),
+              "runtime_manifest_sha256": digest(src / "installer/runtime.sha256"),
+              "payload_files": len(payload), "files": sums.copy()}
+    report = out / "BUILD.json"
+    report.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf8")
+    check_private(report, ROOT)
+    sums[report.name] = digest(report)
+    listing = out / "SHA256SUMS.txt"
+    listing.write_text("".join(f"{h}  {n}\n" for n, h in sorted(sums.items())), encoding="utf8")
+    approved = manifest(listing)
+    exact(approved, sums, "Checksums")
+    exact(hashes(out), {**approved, listing.name: digest(listing)}, "Final output")
+    check_head(args.reviewed)
+    dest = safe_path(ROOT / "releases" / stamp.strftime("%Y%m%dT%H%M%SZ"), missing=True)
     dest.parent.mkdir(exist_ok=True)
-    require(not dest.exists(),"请稍后重试")
+    require(not dest.exists(), "Release destination already exists")
     out.rename(dest)
-    print("已完成", dest.relative_to(ROOT),flush=True)
+    print("已完成", dest.relative_to(ROOT), flush=True)
 
 
-if __name__=="__main__":
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--reviewed", required=True, help="Full SHA of reviewed, clean local HEAD")
+    parser.add_argument("--wheelhouse", type=Path, help="Use only the exact reviewed wheels here, offline")
     try:
-        main()
-    except Exception as err:
-        print("打包失败", str(err),flush=True)
-        sys.exit(1)
+        run(parser.parse_args())
+    except (OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+        sys.exit("打包失败 " + (str(exc) if isinstance(exc, ValueError) else type(exc).__name__))
+
+
+if __name__ == "__main__":
+    main()

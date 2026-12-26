@@ -1,0 +1,5 @@
+# Third-party copyright notices retain upstream whitespace.
+packaging/windows/licenses/** whitespace=-trailing-space
+packaging/windows/qt-python-mesa/** whitespace=-trailing-space
+*.lock text eol=lf
+*.sha256 text eol=lf

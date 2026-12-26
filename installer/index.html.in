@@ -30,7 +30,7 @@ button{font:inherit;font-weight:700;border-radius:9px;border:0;background:#ffcc7
 <p><small>此页面不保存或上传选择。如系统缺少 VC++ v14 x64，请从 <a href="https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist">微软官网</a>获取。</small></p></section>
 <h2>配套源码与校验值</h2>
 <p>提灯和 Beacon 自有内容采用 <a href="MITNC-1.0.txt">MITNC-1.0</a>。Qt、PySide6 和 Shiboken6 6.12.1 采用 LGPLv3。各库依其上游许可独立提供，允许修改、替换、重新链接和为调试修改进行逆向分析。源码及重组步骤可直接免费获取。</p>
-<div class="links"><a download href="@@SOURCE">提灯源码及重组指南 · @@SRC_SIZE</a><a download href="Qt-6.12.1-source-archives.zip">Qt 对应源码 · @@QT_SIZE</a><a href="SHA256SUMS.txt">SHA-256</a><a href="WINDOWS-TERMS.txt">Windows 条款</a></div>
+<div class="links"><a download href="@@SOURCE">提灯源码及重组指南 · @@SRC_SIZE</a><a download href="Qt-6.12.1-source-archives.zip">Qt 对应源码 · @@QT_SIZE</a><a href="BUILD.json">构建记录</a><a href="SHA256SUMS.txt">SHA-256</a><a href="WINDOWS-TERMS.txt">Windows 条款</a></div>
 </main>
 <script>
 const consent=document.getElementById('accept'),getButton=document.getElementById('get');

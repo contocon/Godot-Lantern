@@ -192,4 +192,3 @@ begin
   Result := ValidateTarget;
   if Result <> '' then Log('Lantern: ' + Result);
 end;
-

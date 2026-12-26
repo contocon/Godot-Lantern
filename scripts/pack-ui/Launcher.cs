@@ -32,7 +32,15 @@ internal static class ReleaseJob
         string python = Path.Combine(root, @".venv\Scripts\python.exe");
         if (!File.Exists(python))
             throw new FileNotFoundException("请先按 PACKAGING.md 配置项目 .venv 和打包依赖。");
-        var start = new ProcessStartInfo(python, "-u scripts/package_release.py");
+        var approved = Path.Combine(root, ".release-tools", "reviewed.txt");
+        if (!File.Exists(approved))
+            throw new FileNotFoundException("请先按 PACKAGING.md 记录已审查的 Git 提交号。");
+        var sha = File.ReadAllText(approved).Trim();
+        if (!Regex.IsMatch(sha, "^[a-f0-9]{40}$"))
+            throw new InvalidDataException("请填写完整提交号。");
+        var start = new ProcessStartInfo(python, "-I -S -X utf8 -u scripts/package_release.py --reviewed " + sha);
+        if (Directory.Exists(Path.Combine(root, ".release-tools", "wheels")))
+            start.Arguments += " --wheelhouse .release-tools/wheels";
         start.WorkingDirectory = root;
         start.CreateNoWindow = true;
         start.UseShellExecute = false;
@@ -46,7 +54,7 @@ internal static class ReleaseJob
         }
         env["PYTHONUTF8"] = "1";
         env["PYTHONIOENCODING"] = "utf-8";
-        log("使用项目虚拟环境");
+        log("核对提交，准备独立的发行环境");
         using (var child = new Process { StartInfo = start })
         {
             DataReceivedEventHandler receive = delegate(object sender, DataReceivedEventArgs args)
@@ -202,9 +210,13 @@ internal sealed class PackWindow : Form
         bool ok = false;
         try
         {
+            string dir = Path.Combine(root, "releases");
+            var before = Directory.Exists(dir) ? Directory.GetDirectories(dir) : new string[0];
             int rc = await Task.Run(() => ReleaseJob.Run(root, message =>
                 BeginInvoke(new Action<string>(Append), message)));
-            ok = rc == 0 && Directory.Exists(Path.Combine(root, "releases"));
+            ok = rc == 0 && Directory.Exists(dir) && Directory.GetDirectories(dir)
+                .Except(before).Any(d => File.Exists(Path.Combine(d, "SHA256SUMS.txt")) &&
+                    File.Exists(Path.Combine(d, "BUILD.json")));
             Append(ok ? "完成。可打开目录查看打包结果。" : rc == 0 ?
                 "脚本结束，但未找到 releases 文件夹。" : "打包脚本退出码为 " + rc);
         }
@@ -236,4 +248,3 @@ internal sealed class PackWindow : Form
         Application.Run(new PackWindow());
     }
 }
-

@@ -1,58 +1,67 @@
-param([switch]$SkipInstall, [string]$GameCopy, [string]$ReleaseStage, [string]$PythonHome)
+#requires -Version 7.0
+<#
+.SYNOPSIS
+Build a development copy. For a release, use scripts/package_release.py.
+.DESCRIPTION
+-SkipInstall reuses a development venv. -PythonHome specifies its root.
+-GameCopy explicitly opts in to a separate local-only probe build.
+-StageOnly leaves the new folder under build for the calling packager.
+#>
+[CmdletBinding()]
+param([switch]$SkipInstall, [string]$GameCopy, [string]$PythonHome, [switch]$StageOnly)
 $ErrorActionPreference = "Stop"
-Set-Location (Split-Path $PSScriptRoot)
+Set-Location -LiteralPath (Split-Path $PSScriptRoot)
+if ($StageOnly -and $GameCopy) {throw 'Keep local probes out of staging.'}
+foreach ($path in 'build','dist','.venv') {
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if ($item -and $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {throw 'Build root is a link.'}
+}
+if (!$StageOnly -and (Test-Path -LiteralPath 'dist/Godot-Lantern')) {
+    throw 'Choose a clean development directory. Existing dist/Godot-Lantern was preserved.'
+}
 $env:PYTHONPATH = "$pwd\src"
-$env:PYINSTALLER_CONFIG_DIR = "$pwd\build\cache"
-$env:TMP = $env:TEMP = "$pwd\build\tmp"
-New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+$env:QT_QPA_PLATFORM = 'offscreen'
+$stage = Join-Path "$pwd/build" ("stage-" + [guid]::NewGuid().ToString("N").Substring(0,10))
+New-Item -ItemType Directory -Path $stage | Out-Null
+$env:PYINSTALLER_CONFIG_DIR = "$stage\cache"
+$env:TMP = $env:TEMP = "$stage\tmp"
+New-Item -ItemType Directory -Path $env:TEMP | Out-Null
 if (!$PythonHome) { $PythonHome = "$pwd\.venv" }
-$python = "$PythonHome\Scripts\python.exe"
-if (!(Test-Path $python)) {
-    if ($ReleaseStage) { throw "Release environment missing" }
+$python = Join-Path $PythonHome 'Scripts/python.exe'
+if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
+    if ($SkipInstall -or $PSBoundParameters.ContainsKey('PythonHome')) {throw 'Development venv missing'}
     py -3.13 -m venv .venv
-    if ($LASTEXITCODE) {throw "venv"}
+    if ($LASTEXITCODE) {throw 'Cannot create venv'}
 }
 function Invoke-BuildPython {
-    & $python @args
-    if ($LASTEXITCODE) { throw "Python step failed: $args" }
+    & $python -I -X utf8 @args
+    if ($LASTEXITCODE) { throw 'Build step failed. See output above.' }
 }
 if (!$SkipInstall) {
     Invoke-BuildPython -m pip install --no-cache-dir -e ".[dev]"
 }
 Invoke-BuildPython -m pytest -q
 Invoke-BuildPython scripts/icon.py
-$stage = "build\stage-" + [guid]::NewGuid().ToString("N").Substring(0,8)
-Invoke-BuildPython -m PyInstaller --onedir --windowed --noupx --name Godot-Lantern --icon build/lantern.ico --paths src --add-data "assets;assets" --specpath . --distpath $stage --exclude-module tkinter --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module PySide6.QtNetwork --exclude-module PySide6.QtOpenGLWidgets src/lantern/main.py
+Invoke-BuildPython -m PyInstaller --onedir --windowed --noupx --name Godot-Lantern --icon "$pwd/build/lantern.ico" --paths "$pwd/src" --add-data "$pwd/assets;assets" --specpath $stage --workpath "$stage/work" --distpath $stage --exclude-module tkinter --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module PySide6.QtNetwork --exclude-module PySide6.QtOpenGLWidgets src/lantern/main.py
 $app = "$stage\Godot-Lantern"
-Copy-Item packaging/licenses "$app\licenses" -Recurse
-Copy-Item LICENSE,THIRD_PARTY.md,README.md,README.zh-CN.md,CONTRIBUTING.md,CHANGELOG.md $app
-Copy-Item docs $app -Recurse
-Copy-Item probes $app -Recurse -Exclude '*.dll','*.pdb','obj','bin'
-if ($GameCopy) {
-    & ./probes/sts2/build.ps1 -GameCopy $GameCopy -Output "$stage/probe"
-    Copy-Item -LiteralPath "$stage/probe/LanternProbe/LanternProbe.dll" -Destination "$app/probes/sts2/"
-}
-Copy-Item "$PythonHome\Lib\site-packages\pyside6_essentials-*.dist-info\sboms\pyside6-essentials-*.cdx.json" "$app\licenses\PySide6.cdx.json"
-$base = & $python -c "import sys;print(sys.base_prefix)"
-Copy-Item "$base\LICENSE.txt" "$app\licenses\Python.txt"
-Copy-Item "$PythonHome\Lib\site-packages\pyinstaller-*.dist-info\licenses\COPYING.txt" "$app\licenses\PyInstaller.txt"
-Copy-Item examples $app -Recurse -Exclude '.godot','__pycache__','*.pyc'
 $filtered = "$stage\filtered\Godot-Lantern"
 Invoke-BuildPython scripts/stage_windows.py $app $filtered
-$app = $filtered
-if ($ReleaseStage) {
-    if (Test-Path -LiteralPath $ReleaseStage) { throw "Release stage already exists" }
-    Copy-Item -LiteralPath $app -Destination $ReleaseStage -Recurse
+if ($GameCopy) {
+    & ./probes/sts2/build.ps1 -GameCopy $GameCopy -Output "$stage/probe"
+    [IO.File]::Copy("$stage/probe/LanternProbe/LanternProbe.dll", "$filtered/probes/sts2/LanternProbe.dll")
+    Write-Host "Private probe build only: $filtered"
     return
 }
-New-Item -ItemType Directory -Force dist | Out-Null
-$out = "dist\Godot-Lantern"
-if (Test-Path $out) {
-    if ((Test-Path "$out\data") -or (Get-Item $out).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
-        throw "Existing portable data or link detected. Preserve the old folder before rebuilding."
-    }
-    Move-Item -LiteralPath $out -Destination "$stage\previous"
+if ($StageOnly) {
+    [IO.File]::Move("$pwd/build/lantern.ico", "$stage/lantern.ico")
+    return
 }
-Move-Item -LiteralPath $app -Destination $out
-Compress-Archive -Path $out -DestinationPath dist/Godot-Lantern-0.4.1-beta-mitnc-win64.zip -Force
-Get-FileHash dist/Godot-Lantern-0.4.1-beta-mitnc-win64.zip
+[IO.Directory]::CreateDirectory("$pwd/dist") | Out-Null
+$out = "$pwd/dist/Godot-Lantern"
+$zip = "$pwd/dist/Godot-Lantern-0.4.1-beta-mitnc-win64.zip"
+if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $zip)) { throw 'Existing dist preserved.' }
+Compress-Archive -LiteralPath $filtered -DestinationPath "$stage/dev.zip"
+[IO.Directory]::Move($filtered, $out)
+[IO.File]::Move("$stage/dev.zip", $zip)
+Get-FileHash -LiteralPath $zip

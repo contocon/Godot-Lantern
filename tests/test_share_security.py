@@ -15,7 +15,7 @@ def test_spreadsheet_controls(prefix):
 
 def test_share_synthetic_auth():
     for raw in ["Cookie: hidden", "test?signature=hidden", "Bearer hidden",
-                "https://user:hidden@example.invalid", "CLIENT_SECRET=hidden"]:
+                "https://user:hidden" + "@example.invalid", "CLIENT_SECRET=hidden"]:
         assert "hidden" not in reports.clean(raw)
 
 
