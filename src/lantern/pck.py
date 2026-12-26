@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ._parse import KINDS, TEXT, FileBudget, Reader, ReferenceBudget, normalize
 from .core import (
+    LONG_LINE,
     MAX_LINE,
     _check,
     _cycles,
@@ -23,11 +24,14 @@ from .core import (
     _patterns,
     _signature,
 )
+from .safe_paths import InputLimitError, checked_input, local_path
 
 _HEADER = struct.Struct("<4s5IQ")
 _ENTRY = struct.Struct("<QQ16sI")
 _LIMIT = 300_000
-_SCHEMA = 3
+_NAMES = 64 << 20
+_PAYLOAD = 128 << 30
+_SCHEMA = 4
 _UID_PATH = ".godot/uid_cache.bin"
 _MAP = re.compile(r'^\s*path(?:\.[^=\s]+)?\s*=\s*"([^"]+)"')
 _TYPES = {
@@ -65,22 +69,28 @@ def _directory(stream, length, cancelled):
         raise ValueError("目录已加密 / Encrypted PCK directory")
     if flags & ~3:
         raise ValueError("Unsupported PCK flags or sparse pack")
+    header_end = 96 if version == 2 else 104
     directory = 96 if version == 2 else int.from_bytes(_take(stream, 8), "little")
-    if not (40 <= directory <= length - 4) or base > length:
+    if not (header_end <= directory <= length - 4) or base > length:
         raise ValueError("Invalid PCK directory or file base")
     stream.seek(directory)
     count = int.from_bytes(_take(stream, 4), "little")
-    if count > min((length - directory - 4) // 41, _LIMIT):
-        raise ValueError("Invalid or oversized PCK index")
+    if count > _LIMIT:
+        raise InputLimitError(f"PCK 索引项过多 / PCK index limit: {_LIMIT}")
+    if count > (length - directory - 4) // 41:
+        raise ValueError("Truncated PCK index")
     stage = {}
     removed = set()
-    name_bytes = 0
+    names = set()
+    name_bytes = total = 0
     for _ in range(count):
         _check(cancelled)
         n = int.from_bytes(_take(stream, 4), "little")
         name_bytes += n
-        if not 0 < n <= 32768 or name_bytes > 64 * 1024 * 1024:
-            raise ValueError("Invalid or oversized PCK names")
+        if not 0 < n <= 32768 or name_bytes > _NAMES:
+            raise InputLimitError(
+                f"PCK 路径超限 / PCK names: 1–32768 bytes each, {_NAMES} total"
+            )
         key = (
             _take(stream, n)
             .rstrip(b"\0")
@@ -88,24 +98,33 @@ def _directory(stream, length, cancelled):
             .removeprefix("res://")
             .replace("\\", "/")
         )
-        if not key or normalize(key) != key or key in stage or key in removed:
+        if not key or normalize(key) != key or key.casefold() in names:
             raise ValueError("Unsafe or duplicate PCK path")
+        names.add(key.casefold())
         off, size, checksum, file_flags = _ENTRY.unpack(_take(stream, _ENTRY.size))
         if file_flags & ~3:
             raise ValueError("Unknown PCK entry flags")
         if file_flags & 2:
+            if size or file_flags != 2 or base + off > length:
+                raise ValueError("Invalid PCK removal record")
             removed.add(key)
             continue
+        total += size
+        if key == _UID_PATH:
+            total += size  # extra pass decoding the UID index
+        if total > _PAYLOAD:
+            raise InputLimitError(f"PCK 过大 / PCK read budget: {_PAYLOAD} bytes")
         stage[key] = (base + off, size, checksum.hex(), file_flags)
     end = stream.tell()
     previous_end = 0
     for off, size, _, _ in sorted(stage.values()):
-        if not size and off <= length:
+        _check(cancelled)
+        if not size and header_end <= off <= length and not directory < off < end:
             continue
         if (
             off < previous_end
             or off + size > length
-            or off < (96 if version == 2 else 40)
+            or off < header_end
             or (off < end and off + size > directory)
         ):
             raise ValueError("Overlapping or out-of-range PCK data")
@@ -133,7 +152,7 @@ def _inspect(stream, key, entry, signature, old, cancelled, budget):
             digest = ""
         else:
             stream.seek(offset)
-            digest = _read(stream, size, reader, cancelled)
+            digest = _read(stream, size, reader, cancelled, budget)
         if ext not in TEXT | {"import", "remap", "uid"} and kind not in {
             "Image",
             "Audio",
@@ -163,7 +182,7 @@ def _inspect(stream, key, entry, signature, old, cancelled, budget):
     }, hit
 
 
-def _read(stream, size, reader, cancelled):
+def _read(stream, size, reader, cancelled, budget):
     """Read exactly one index span. Never consume the beginning of the next file."""
     digest = hashlib.sha256()
     ext = reader.ext
@@ -171,9 +190,10 @@ def _read(stream, size, reader, cancelled):
     doc = bytearray() if ext in {"json", "gltf"} and size <= MAX_LINE else None
     left = size
     skipping = False
+    lines = 0
     while left:
         _check(cancelled)
-        n = min(left, MAX_LINE)
+        n = min(left, MAX_LINE + 1 if text else MAX_LINE)
         chunk = stream.readline(n) if text else stream.read(n)
         if not chunk:
             raise ValueError("Truncated PCK payload")
@@ -181,12 +201,15 @@ def _read(stream, size, reader, cancelled):
         left -= len(chunk)
         if not text:
             continue
+        lines += 1
+        if lines == 4096:
+            budget.charge_lines(lines)
+            lines = 0
         if doc is not None:
             doc.extend(chunk)
-        long = bool(left and not chunk.endswith(b"\n"))
-        if skipping or long:
-            reader.errors.add("Line over 1 MiB skipped")
-            skipping = long
+        if skipping or len(chunk) > MAX_LINE:
+            reader.errors.add(LONG_LINE)
+            skipping = not chunk.endswith(b"\n")
             continue
         try:
             line = chunk.decode("utf-8-sig")
@@ -203,6 +226,8 @@ def _read(stream, size, reader, cancelled):
                 reader.add(match[1])
         else:
             reader.line(line)
+    if lines:
+        budget.charge_lines(lines)
     if doc is not None:
         try:
             json.loads(doc)
@@ -216,13 +241,15 @@ def _uids(stream, entry, cancelled):
     off, size, _, flags = entry
     if flags:
         return {}
-    if size < 4 or size > 64 * 1024 * 1024:
+    if size > _NAMES:
+        raise InputLimitError(f"PCK UID index limit: {_NAMES} bytes")
+    if size < 4:
         raise ValueError("UID index size")
     stream.seek(off)
     end = off + size
     count = int.from_bytes(_take(stream, 4), "little")
     if count > _LIMIT:
-        raise ValueError("UID index count")
+        raise InputLimitError(f"PCK UID index limit: {_LIMIT} records")
     ids = {}
     alphabet = "abcdefghijklmnopqrstuvwxy012345678"
     for _ in range(count):
@@ -232,9 +259,10 @@ def _uids(stream, entry, cancelled):
         value, n = struct.unpack("<qI", _take(stream, 12))
         if not 0 < n <= 32768 or stream.tell() + n > end or value < 0:
             raise ValueError("UID record size")
-        key = normalize(_take(stream, n).decode("utf-8"))
-        if not key:
-            continue
+        raw = _take(stream, n).decode("utf-8")
+        key = normalize(raw)
+        if not key or key != raw.removeprefix("res://") or key in ids:
+            raise ValueError("Unsafe or duplicate UID cache path")
         code = ""
         while value or not code:
             value, index = divmod(value, len(alphabet))
@@ -248,6 +276,7 @@ def _resolve(files, skipped, warnings, cancelled, ids):
     aliases = {}
     folded = defaultdict(list)
     for key in files:
+        _check(cancelled)
         folded[key.casefold()].append(key)
     for key, row in files.items():
         _check(cancelled)
@@ -258,10 +287,13 @@ def _resolve(files, skipped, warnings, cancelled, ids):
         uid = row["uid"]
         row["uid"] = ""
         if len(targets) > 1:
+            if source in aliases:
+                raise ValueError("Conflicting PCK import variants")
             row["errors"].append("Multiple import variants")
             skipped.add(source)
         elif targets:
-            aliases[source] = targets[0]
+            if aliases.setdefault(source, targets[0]) != targets[0]:
+                raise ValueError("Conflicting PCK import mapping")
         elif source not in files and not key.lower().endswith(".uid"):
             skipped.add(source)
         if uid:
@@ -274,8 +306,11 @@ def _resolve(files, skipped, warnings, cancelled, ids):
                     row["uid"] = ""
     for source in aliases:
         if source not in files:
+            if source.casefold() in folded:
+                raise ValueError("Ambiguous PCK alias")
             folded[source.casefold()].append(source)
     for source, uid in ids.items():
+        _check(cancelled)
         key = aliases.get(source, source)
         if key in files:
             if files[key]["uid"] in ("", uid):
@@ -368,7 +403,7 @@ def scan(
     files = {}
     old = (previous or {}).get("files", {})
     reused = 0
-    with root.open("rb") as stream:
+    with checked_input(root) as stream:
         version, engine, count, index, removed = _directory(
             stream, signature[0], cancelled
         )
@@ -379,10 +414,7 @@ def scan(
         budget = ReferenceBudget()
         ids = {}
         if _UID_PATH in index and _UID_PATH not in skipped:
-            try:
-                ids = _uids(stream, index[_UID_PATH], cancelled)
-            except ValueError:
-                warnings.append("Invalid UID cache")
+            ids = _uids(stream, index[_UID_PATH], cancelled)
         keys = sorted(index.keys() - skipped, key=lambda k: index[k][0])
         total = len(keys)
         progress(0, total)
@@ -400,9 +432,10 @@ def scan(
                 sizes[row["size"]].append(key)
             if len(files) % 32 == 0:
                 progress(len(files), total)
-    if signature != _signature(root.stat()):
+    if signature != _signature(local_path(root).lstat()):
         raise ValueError("Package changed during scan")
     for group in sizes.values():
+        _check(cancelled)
         if len(group) > 1:
             hashes = defaultdict(list)
             for key in group:
@@ -419,6 +452,7 @@ def scan(
     _check(cancelled)
     return {
         "name": root.name,
+        "complete": all(LONG_LINE not in row["errors"] for row in files.values()),
         "version": engine,
         "format": "pck",
         "pack_version": version,

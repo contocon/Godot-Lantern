@@ -14,6 +14,8 @@ from fnmatch import fnmatchcase, translate
 from pathlib import Path
 
 from ._parse import KINDS, REF, TEXT, FileBudget, Reader, ReferenceBudget, clean_line
+from .safe_paths import InputLimitError, UnsafePath, checked_input, local_path
+from .safe_paths import linked as _linked
 
 SKIP = {
     ".git",
@@ -43,7 +45,11 @@ SKIP = {
     "obj",
 }
 MAX_LINE = 1024 * 1024
-CACHE_VERSION = 3
+MAX_ENTRIES = 300_000
+MAX_NAME_BYTES = 64 << 20
+MAX_SOURCE_BYTES = 128 << 30
+CACHE_VERSION = 4
+LONG_LINE = "Line over 1 MiB skipped"
 
 
 def _check(cancelled):
@@ -52,18 +58,10 @@ def _check(cancelled):
 
 
 def _native(root):
-    path = os.path.abspath(root)
+    path = str(local_path(root))
     if os.name == "nt" and not path.startswith("\\\\?\\"):
-        path = (
-            "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
-        )
+        path = "\\\\?\\" + path
     return Path(path)
-
-
-def _linked(info):
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    )
 
 
 def _patterns(exclude):
@@ -132,24 +130,44 @@ def _path_filter(patterns, cancelled, *, source=False, skipped=()):
 
 def _walk(root, patterns, cancelled, warnings, skipped, cache=False):
     queue = [(root, "")]
+    count = name_bytes = total = 0
     while queue:
         _check(cancelled)
         folder, prefix = queue.pop()
         try:
-            with os.scandir(folder) as entries:
+            with os.scandir(local_path(folder, root=root)) as entries:
                 for entry in entries:
                     _check(cancelled)
                     rel = prefix + entry.name
+                    count += 1
+                    name_bytes += len(rel.encode("utf8"))
+                    if count > MAX_ENTRIES or name_bytes > MAX_NAME_BYTES:
+                        raise InputLimitError(
+                            f"目录索引超限 / Limit: {MAX_ENTRIES} entries, "
+                            f"{MAX_NAME_BYTES} bytes of paths"
+                        )
                     if not cache and _excluded(rel.casefold(), patterns):
                         continue
                     try:
-                        info = entry.stat(follow_symlinks=False)
+                        # Windows DirEntry.stat may omit the file id and link count.
+                        info = os.lstat(entry.path)
                         if _linked(info):
                             skipped.add(rel.casefold())
                             warnings.append(f"Link skipped: {rel}")
                         elif stat.S_ISDIR(info.st_mode):
                             queue.append((entry.path, rel + "/"))
                         elif stat.S_ISREG(info.st_mode):
+                            if info.st_nlink > 1:
+                                raise ValueError("不支持硬链接 / Linked project file")
+                            # GDScript can require a second pass for global classes.
+                            if not cache:
+                                total += info.st_size * (
+                                    2 if rel.lower().endswith(".gd") else 1
+                                )
+                                if total > MAX_SOURCE_BYTES:
+                                    raise InputLimitError(
+                                        f"工程过大 / Read budget: {MAX_SOURCE_BYTES} bytes"
+                                    )
                             yield rel, info
                     except OSError:
                         skipped.add(rel.casefold())
@@ -163,10 +181,10 @@ def _walk(root, patterns, cancelled, warnings, skipped, cache=False):
 
 def _cache_size(root, cancelled, warnings):
     try:
-        for key in (".godot", ".godot/imported"):
-            if _linked((root / key).lstat()):
-                warnings.append("Import cache link skipped")
-                return 0
+        local_path(root / ".godot/imported", root=root)
+    except UnsafePath:
+        warnings.append("Import cache link skipped")
+        return 0
     except FileNotFoundError:
         return 0
     except OSError:
@@ -180,17 +198,22 @@ def _cache_size(root, cancelled, warnings):
     )
 
 
-def _read(path, cancelled, errors, callback=None, digest=None, check_json=False):
+def _read(path, cancelled, errors, callback, digest, check_json, budget):
     """Stream even newline-free binary or malformed text, bounding parser memory."""
-    with path.open("rb") as f:
+    with checked_input(path, limit=MAX_SOURCE_BYTES) as f:
+        remaining = os.fstat(f.fileno()).st_size
+        lines = 0
         skip = False
         first = True
         document = bytearray() if check_json else None
         while True:
             _check(cancelled)
-            part = f.readline(MAX_LINE) if callback else f.read(MAX_LINE)
+            part = f.readline(MAX_LINE + 1) if callback else f.read(MAX_LINE)
             if not part:
                 break
+            remaining -= len(part)
+            if remaining < 0:
+                raise ValueError("读取期间文件变化 / Changed during scan")
             if digest:
                 digest.update(part)
             if document is not None:
@@ -199,10 +222,13 @@ def _read(path, cancelled, errors, callback=None, digest=None, check_json=False)
                 else:
                     document = None
             if callback:
-                long = len(part) == MAX_LINE and not part.endswith(b"\n")
-                if skip or long:
-                    errors.add("Line over 1 MiB skipped")
-                    skip = long
+                lines += 1
+                if lines == 4096:
+                    budget.charge_lines(lines)
+                    lines = 0
+                if skip or len(part) > MAX_LINE:
+                    errors.add(LONG_LINE)
+                    skip = not part.endswith(b"\n")
                     continue
                 try:
                     line = part.decode("utf-8-sig" if first else "utf-8")
@@ -213,6 +239,8 @@ def _read(path, cancelled, errors, callback=None, digest=None, check_json=False)
                 except UnicodeDecodeError:
                     errors.add("Invalid UTF-8")
             first = False
+        if lines:
+            budget.charge_lines(lines)
         if document is not None:
             try:
                 json.loads(document)
@@ -221,12 +249,12 @@ def _read(path, cancelled, errors, callback=None, digest=None, check_json=False)
 
 
 def _signature(info):
-    return [info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    return [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino]
 
 
 def _verify(path, expected):
     try:
-        info = path.lstat()
+        info = local_path(path).lstat()
     except FileNotFoundError:
         raise ValueError(
             "扫描期间文件已移除，请重新扫描 / File removed during scan"
@@ -247,6 +275,9 @@ def _inspect(root, key, info, sidecars, old, cancelled, budget):
     ]
     reusable = cache.get("signature") == signature and old.get("hash")
     if reusable:
+        _verify(root / key, signature[1])
+        for side, expected in signature[2]:
+            _verify(root / side, expected)
         cache = cache.copy()
         refs.restore(cache)
         digest = old["hash"]
@@ -265,6 +296,7 @@ def _inspect(root, key, info, sidecars, old, cancelled, budget):
                 reader.line if ext in TEXT else None,
                 hasher,
                 ext in {"json", "gltf"},
+                budget,
             )
             _verify(root / key, signature[1])
             digest = hasher.hexdigest()
@@ -276,6 +308,9 @@ def _inspect(root, key, info, sidecars, old, cancelled, budget):
                     cancelled,
                     reader.errors,
                     lambda line, suffix=suffix: reader.sidecar(line, suffix),
+                    None,
+                    False,
+                    budget,
                 )
                 _verify(root / side, expected)
                 if suffix == "uid" and not reader.uid:
@@ -336,7 +371,7 @@ def _class_refs(root, files, cancelled, budget):
             try:
                 _verify(root / key, cache["signature"][1])
                 digest = hashlib.sha256()
-                _read(root / key, cancelled, errors, read_line, digest)
+                _read(root / key, cancelled, errors, read_line, digest, False, budget)
                 _verify(root / key, cache["signature"][1])
                 if row["hash"] and digest.hexdigest() != row["hash"]:
                     raise ValueError(
@@ -367,14 +402,16 @@ def _graph(root, files, patterns, skipped, warnings, cancelled, budget):
     by_path = {}
     aliases = {}
     for path, row in files.items():
+        _check(cancelled)
         if row["uid"]:
             by_uid[row["uid"]].append(path)
-        if path.casefold() in by_path:
-            warnings.append(f"Case collision: {path}")
+        if path.casefold() in by_path and by_path[path.casefold()] != path:
+            raise ValueError("文件名大小写冲突 / Ambiguous project path")
         by_path[path.casefold()] = path
         for alias in row["_cache"]["imports"]:
+            if by_path.setdefault(alias.casefold(), path) != path:
+                raise ValueError("资源导入路径冲突 / Ambiguous project alias")
             aliases[alias] = path
-            by_path[alias.casefold()] = path
     for paths in by_uid.values():
         if len(paths) > 1:
             for path in paths:
@@ -470,6 +507,8 @@ def scan(
     cancelled: Callable = lambda: False,
 ) -> dict:
     root = _native(root)
+    if not root.is_dir():
+        raise ValueError("请选择工程目录 / Project directory required")
     patterns = _patterns(exclude)
     warnings = []
     skipped = set()
@@ -479,6 +518,8 @@ def scan(
     sides = defaultdict(list)
     sizes = defaultdict(list)
     source_names = {key.casefold(): key for key in indexed}
+    if len(source_names) != len(indexed):
+        raise ValueError("文件名大小写冲突 / Ambiguous project path")
     for key in sorted(indexed):
         if key.lower().endswith((".uid", ".import")):
             stem = key.rsplit(".", 1)[0]
@@ -535,8 +576,13 @@ def scan(
     size = _cache_size(root, cancelled, warnings)
     progress(total, total)
     _check(cancelled)
+    incomplete = {LONG_LINE, "Read failed", "Cannot resolve global classes"}
     return {
         "name": meta["name"] or root.name,
+        "complete": all(incomplete.isdisjoint(row["errors"]) for row in files.values())
+        and not any(
+            w.startswith(("Cannot stat:", "Cannot read directory:")) for w in warnings
+        ),
         "version": meta["version"] or "Unknown",
         "files": files,
         "missing": missing,

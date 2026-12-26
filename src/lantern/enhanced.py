@@ -11,6 +11,20 @@ from pathlib import Path
 
 from . import children
 from ._parse import normalize
+from .safe_paths import local_path, rows
+
+TSV_BYTES = 256 << 20
+TSV_LINES = 5_000_000
+TSV_WIDTH = (128 << 10) - 1
+
+
+def aliases_for(snapshot):
+    aliases = {}
+    for name, target in snapshot["aliases"].items():
+        key = name.removeprefix("res://")
+        if normalize(key) != key or aliases.setdefault(key, target) != target:
+            raise ValueError("资源映射有冲突 / Ambiguous resource aliases")
+    return aliases
 
 
 def profile(home, root):
@@ -19,7 +33,12 @@ def profile(home, root):
 
 
 def prepare(home, root, snapshot, previous, cancelled):
+    if cancelled():
+        raise InterruptedError()
+    aliases = aliases_for(snapshot)
+    home = local_path(home)
     private = profile(home, root)
+    traces = local_path(home / "traces", root=home, missing=True)
     env = children.safe_env()
     for name in [
         "APPDATA",
@@ -34,26 +53,23 @@ def prepare(home, root, snapshot, previous, cancelled):
         "XDG_CONFIG_HOME",
         "XDG_CACHE_HOME",
     ]:
-        folder = private / name
-        if folder.resolve() != folder:
-            raise ValueError("测试目录包含链接 / Linked profile directory")
+        folder = local_path(private / name, root=home, missing=True)
         folder.mkdir(parents=True, exist_ok=True)
-        env[name] = str(folder)
-    traces = Path(home) / "traces"
-    if traces.resolve() != traces:
-        raise ValueError("采样目录包含链接 / Linked trace directory")
+        env[name] = str(local_path(folder, root=home))
     traces.mkdir(exist_ok=True)
-    dest = Path(tempfile.mkdtemp(dir=traces, prefix="run-"))
+    local_path(traces, root=home)
+    dest = local_path(tempfile.mkdtemp(dir=traces, prefix="run-"), root=traces)
     env["LANTERN_TRACE_DIR"] = str(dest)
-    aliases = {k.removeprefix("res://"): v for k, v in snapshot["aliases"].items()}
     hot = set()
     for run in previous[:3]:
         hot.update(run.get("attempts", ()))
         hot.update(run.get("cached", ()))
-    with (
-        (dest / "paths.txt").open("w", encoding="utf8", newline="\n") as all_paths,
-        (dest / "priority.txt").open("w", encoding="utf8", newline="\n") as priority,
-    ):
+
+    def create(name):
+        path = local_path(dest / name, root=dest, missing=True)
+        return path.open("x", encoding="utf8", newline="\n")
+
+    with create("paths.txt") as all_paths, create("priority.txt") as priority:
         for p in sorted(snapshot["files"].keys() | aliases.keys()):
             if cancelled():
                 raise InterruptedError()
@@ -68,57 +84,45 @@ def prepare(home, root, snapshot, previous, cancelled):
 
 def merge(info, snapshot, path, cancelled):
     """Commit a frame only after its timing row. Keep memory bounded on long sessions."""
-    path = Path(path)
-    if not path.is_file() or path.is_symlink():
-        raise ValueError("找不到采样文件 / Missing probe file")
-    aliases = {k.removeprefix("res://"): v for k, v in snapshot["aliases"].items()}
+    aliases = aliases_for(snapshot)
     frames = rounds = invalid = unknown = 0
     pending = {}
     first = {}
     times = []
     stride = 1
-    with path.open("rb") as stream:
-        while line := stream.readline(131072):
-            if cancelled():
-                raise InterruptedError()
-            if len(line) >= 131072:
-                raise ValueError("采样行过长 / Oversized probe row")
-            try:
-                parts = line.decode("utf-8-sig").rstrip("\r\n").split("\t")
-                frame = int(parts[0])
-                if frame != frames + 1 or not line.endswith(b"\n"):
+    for line in rows(path, cancelled, size=TSV_BYTES, count=TSV_LINES, width=TSV_WIDTH):
+        try:
+            parts = line.decode("utf-8-sig").rstrip("\r\n").split("\t")
+            frame = int(parts[0])
+            if frame != frames + 1 or not line.endswith(b"\n"):
+                raise ValueError
+            if len(parts) == 4 and parts[1] == "#":
+                elapsed = float(parts[2].replace(",", "."))
+                index = int(parts[3])
+                if not math.isfinite(elapsed) or not 0 <= elapsed <= 1e12 or index < 0:
                     raise ValueError
-                if len(parts) == 4 and parts[1] == "#":
-                    elapsed = float(parts[2].replace(",", "."))
-                    index = int(parts[3])
-                    if (
-                        not math.isfinite(elapsed)
-                        or not 0 <= elapsed <= 1e12
-                        or index < 0
-                    ):
-                        raise ValueError
-                    frames = frame
-                    if frames % stride == 0:
-                        times.append(elapsed)
-                        if len(times) >= 131072:
-                            times = times[1::2]
-                            stride *= 2
-                    rounds += index == 0
-                    first.update(pending)
-                    pending.clear()
-                elif len(parts) == 2 and parts[1].startswith("res://"):
-                    raw = parts[1][6:]
-                    if normalize(raw) != raw:
-                        raise ValueError
-                    target = aliases.get(raw, raw)
-                    if target not in snapshot["files"]:
-                        unknown += 1
-                    elif target not in first:
-                        pending[target] = frame
-                else:
+                frames = frame
+                if frames % stride == 0:
+                    times.append(elapsed)
+                    if len(times) >= 131072:
+                        times = times[1::2]
+                        stride *= 2
+                rounds += index == 0
+                first.update(pending)
+                pending.clear()
+            elif len(parts) == 2 and parts[1].startswith("res://"):
+                raw = parts[1][6:]
+                if normalize(raw) != raw:
                     raise ValueError
-            except (ValueError, UnicodeError):
-                invalid += 1
+                target = aliases.get(raw, raw)
+                if target not in snapshot["files"]:
+                    unknown += 1
+                elif target not in first:
+                    pending[target] = frame
+            else:
+                raise ValueError
+        except (ValueError, UnicodeError):
+            invalid += 1
     if not frames or (unknown and not first):
         raise ValueError(
             "采样格式有误或与当前快照不匹配 / Invalid or unrelated probe capture"

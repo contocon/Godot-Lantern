@@ -7,6 +7,8 @@ import re
 from threading import Lock
 from urllib.parse import unquote
 
+from .safe_paths import InputLimitError, valid_part
+
 GROUPS = {
     "Scene": "tscn scn",
     "Resource": "tres res theme material mesh anim atlastex",
@@ -49,7 +51,6 @@ VERSION = re.compile(r'config/features\s*=.*?"(4\.\d+(?:\.\d+)?)"')
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
 LOAD = re.compile(r"\b(?:(?:pre)?load|Load(?:<[^>]*>)?)\s*\(\s*$|\bextends\s+$")
 URI = re.compile(r'"uri"\s*:\s*"([^"]+)"')
-UNSAFE = re.compile(r"[:<>|?*\x00-\x1f]")
 
 
 def normalize(path: str, base: str = "") -> str | None:
@@ -57,10 +58,13 @@ def normalize(path: str, base: str = "") -> str | None:
     path = path.replace("\\/", "/").replace("\\", "/")
     if path.startswith("res://"):
         path, base = path[6:], ""
-    if not path or len(path) > 32767 or path.startswith("/") or UNSAFE.search(path):
+    if not path or len(path) + len(base) > 32767 or path.startswith("/"):
         return None
+    for part in (base + "/" + path).split("/"):
+        if part not in {"", ".", ".."} and not valid_part(part):
+            return None
     key = posixpath.normpath(posixpath.join(base, path))
-    if key in {".", ".."} or key.startswith("../"):
+    if key in {".", ".."} or key.startswith(("/", "../")):
         return None
     return key
 
@@ -116,17 +120,26 @@ FILE_REFS = 65_536
 FILE_BYTES = 4 << 20
 SCAN_REFS = 500_000
 SCAN_BYTES = 64 << 20
+SCAN_LINES = 20_000_000
 
 
 class ReferenceBudget:
     def __init__(self):
-        self.count = self.size = 0
+        self.count = self.size = self.lines = 0
         self.lock = Lock()
+
+    def charge_lines(self, n):
+        with self.lock:
+            self.lines += n
+            if self.lines > SCAN_LINES:
+                raise InputLimitError(
+                    f"文本行数超限，请缩小范围 / Text scan limit: {SCAN_LINES} lines"
+                )
 
     def reserve(self, count, size):
         with self.lock:
             if self.count + count > SCAN_REFS or self.size + size > SCAN_BYTES:
-                raise ValueError(
+                raise InputLimitError(
                     "工程引用过多，请缩小扫描范围 / Project reference limit exceeded"
                 )
             self.count += count
@@ -141,7 +154,7 @@ class FileBudget:
     def add(self, *parts):
         size = sum(len(part.encode("utf8")) for part in parts)
         if self.count >= FILE_REFS or self.size + size > FILE_BYTES:
-            raise ValueError(
+            raise InputLimitError(
                 "文件引用过多，请排除大型文件后重扫 / File reference limit exceeded"
             )
         self.budget.reserve(1, size)
@@ -151,7 +164,7 @@ class FileBudget:
     def restore(self, cache, *, charged=False):
         self.count, self.size = cache["ref_cost"]
         if self.count > FILE_REFS or self.size > FILE_BYTES:
-            raise ValueError("文件引用过多 / File reference limit exceeded")
+            raise InputLimitError("文件引用过多 / File reference limit exceeded")
         if not charged:
             self.budget.reserve(self.count, self.size)
 
