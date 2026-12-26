@@ -102,7 +102,7 @@ def test_anonymous_export(tmp_path, monkeypatch, ext):
         assert "Run #2" in content
         if ext == "json":
             assert json.loads(content)["name"] == "Project"
-        export(data, dst)
+        export(data, dst, overwrite=True)
         standard = dst.read_text(encoding="utf8")
         assert "RunName" in standard and "ProjectName" in standard
         assert "/home/hidden" not in standard and "//hidden" not in standard

@@ -5,8 +5,11 @@ import html
 import json
 import os
 import re
+import unicodedata
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+
+from .safe_paths import local_path
 
 LABELS = {
     "loaded": "已确认加载",
@@ -28,20 +31,19 @@ EMAIL = re.compile(r"(?<![\w.+%-])[\w.+%-]+@[\w-]+(?:\.[\w-]+)+")
 SECRET = re.compile(
     r"""(?ix)
     \b(?:https?|socks5h?)://[^\s/@]+@\S+ |
-    \b(?:basic|bearer)\s+\S{8,} |
-    \b(?:[\w-]{1,64}[_-])?(?:api[_-]?key|token|password|passwd|secret|authorization)
+    \b(?:basic|bearer)\s+\S+ |
+    \b(?:[\w-]{1,64}[_-])?(?:api[_-]?key|token|password|passwd|secret|authorization|cookie|signature|sessionid)
        ["']?\s*[:=]\s*[^\r\n]+ |
     \b(?:sk-[\w-]{16,}|gh[pousr]_[\w-]{20,}|github_pat_[\w-]{20,}|
          AKIA[A-Z0-9]{16}|AIza[\w-]{30,}|xox[baprs]-[\w-]{12,}|
          eyJ[\w-]+\.[\w-]+\.[\w-]+)
     """
 )
-FORMULA = re.compile(r"^[\s\ufeff\u200b]*[=+@-]")
 
 
 def _redact(text):
-    text = LOCAL.sub("[local]", text)
     text = SECRET.sub("[secret]", text)
+    text = LOCAL.sub("[local]", text)
     return EMAIL.sub("[email]", text) if "@" in text else text
 
 
@@ -85,8 +87,14 @@ def clean(value):
 def cell(value):
     if isinstance(value, list):
         value = " | ".join(map(str, value))
-    if isinstance(value, str) and FORMULA.match(value):
-        return "'" + value
+    if isinstance(value, str):
+        # Excel can discard controls, formatting marks and spaces before a formula.
+        for ch in value:
+            if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf"):
+                continue
+            if ch in "=+@-＝＋＠－":
+                return "'" + value
+            break
     return value
 
 
@@ -126,8 +134,21 @@ def review_reason(entry):
     return entry.get("review_reason") or "unobserved"
 
 
-def export(enriched, path, *, anonymous=False):
-    path = Path(path)
+def _identity(path):
+    try:
+        info = local_path(path).lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def export(enriched, path, *, anonymous=False, overwrite=False):
+    """Write one local report. Replacing an existing file requires explicit consent."""
+    path = local_path(path, missing=True)
+    parent = _identity(path.parent)
+    original = _identity(path)
+    if original is not None and not overwrite:
+        raise FileExistsError("报告已存在 / Choose a new report path")
     ext = path.suffix.lower()
     if ext not in (".csv", ".json", ".html"):
         raise ValueError("Use .html, .csv or .json")
@@ -137,7 +158,7 @@ def export(enriched, path, *, anonymous=False):
         for run in data.get("runs", []):
             run["name"] = f"Run #{run['id']}"
             run.pop("capture", None)
-    temp = None
+    temp = owned = None
     try:
         with NamedTemporaryFile(
             "w",
@@ -146,7 +167,9 @@ def export(enriched, path, *, anonymous=False):
             newline="",
             delete=False,
         ) as out:
-            temp = out.name
+            temp = Path(out.name)
+            info = os.fstat(out.fileno())
+            owned = info.st_dev, info.st_ino
             if ext == ".json":
                 json.dump(data, out, ensure_ascii=False, indent=2)
             elif ext == ".csv":
@@ -239,10 +262,24 @@ def export(enriched, path, *, anonymous=False):
                     )
             else:
                 render(data, out.write)
-        os.replace(temp, path)
+        if (_identity(path.parent)[:2] != parent[:2]
+                or _identity(path) != original or _identity(temp)[:2] != owned):
+            raise ValueError("报告目标已变化 / Report destination changed")
+        if original is not None:
+            os.replace(temp, path)
+            temp = None
+        elif os.name == "nt":
+            os.rename(temp, path)  # On Windows destination must not exist.
+            temp = None
+        else:
+            os.link(temp, path, follow_symlinks=False)
+            temp.unlink()
+            temp = None
     finally:
-        if temp:
-            Path(temp).unlink(missing_ok=True)
+        if temp is not None and owned is not None:
+            identity = _identity(temp)
+            if identity and identity[:2] == owned:
+                temp.unlink()
 
 
 def esc(v):
@@ -252,7 +289,7 @@ def esc(v):
 def render(d, write):
     s = d["stats"]
     write("""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Godot Lantern · Resource audit</title><style>
 body{font:14px/1.65 'Segoe UI','Microsoft YaHei',sans-serif;background:#111318;color:#e8eaf0;margin:4vw}
@@ -265,7 +302,7 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
         f"<h1>{esc(d['name'])} · Godot {esc(d['version'])}</h1><small>{esc(d.get('created', ''))}</small>"
     )
     if d.get("format") == "pck":
-        write(f"<h2>PCK v{d['pack_version']} · {d['package_size']:,} B</h2>")
+        write(f"<h2>PCK v{esc(d['pack_version'])} · {d['package_size']:,} B</h2>")
         write(f"<p>包内条目 / Entries {s['count']:,} · {s['size']:,} B</p>")
     else:
         write(f"<h2>{s['count']:,} 文件 · {s['size']:,} B 源文件 / Source</h2>")
@@ -273,7 +310,7 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
             f"<p>导入缓存 Cache {d['cache_size']:,} B　·　导出包未测量 / Export size unknown</p>"
         )
     write(
-        f"<p>确认加载 Loaded {s['observed']} ({s['observed'] / max(1, s['count']):.1%})　·　仅尝试 Attempts only {s['attempted']}　·　失败 Failed {s['failed']}<br>待检查 Review {s['review']:,} B　·　重复理论节省 Potential savings {s['saved']:,} B</p>"
+        f"<p>确认加载 Loaded {esc(s['observed'])} ({s['observed'] / max(1, s['count']):.1%})　·　仅尝试 Attempts only {esc(s['attempted'])}　·　失败 Failed {esc(s['failed'])}<br>待检查 Review {s['review']:,} B　·　重复理论节省 Potential savings {s['saved']:,} B</p>"
     )
 
     def table(title, headers, rows):
