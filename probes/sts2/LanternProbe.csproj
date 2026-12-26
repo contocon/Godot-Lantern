@@ -2,7 +2,13 @@
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <Deterministic>true</Deterministic>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>
+    <DisableImplicitNuGetFallbackFolder>true</DisableImplicitNuGetFallbackFolder>
+    <RestoreAdditionalProjectSources></RestoreAdditionalProjectSources>
+    <RestoreFallbackFolders></RestoreFallbackFolders>
     <NuGetAudit>false</NuGetAudit>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <Version>0.4.1</Version>
