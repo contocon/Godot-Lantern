@@ -36,7 +36,7 @@ def test_review_summary(tmp_path, monkeypatch):
     for ext in ["csv", "json", "html"]:
         export(d, tmp_path / f"out.{ext}")
     html = (tmp_path / "out.html").read_text(encoding="utf8")
-    assert "0.4.1" in html and "工程副本" in html and "Selected runs 2" in html
+    assert "0.4.2 Beta" in html and "工程副本" in html and "Selected runs 2" in html
     assert "&lt;test&gt;" in html and "<test>" not in html
     assert "New vs. prior history" in html
     summary = html.split("Review by size")[1].split("</table>")[0]

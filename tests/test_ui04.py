@@ -2,14 +2,105 @@
 
 import os
 import time
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+)
 
 from lantern import main, service
 from lantern.ui import Window
+
+
+@pytest.fixture
+def terms(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "独立 用户"))
+    path = tmp_path / "WINDOWS-TERMS.txt"
+    source = Path(__file__).resolve().parents[1] / "packaging/windows" / path.name
+    path.write_bytes(source.read_bytes())
+    yield path
+    app.processEvents()
+
+
+def test_windows_terms_require_explicit_consent_and_recheck_text(terms, monkeypatch):
+    receipt = main._terms_receipt()
+    choices = iter(["decline", "unconfirmed", "accept"])
+
+    def decide(dialog):
+        body = dialog.findChild(QPlainTextEdit)
+        assert body.isReadOnly()
+        assert body.toPlainText() == terms.read_text("utf-8-sig")
+        choice = dialog.findChild(QCheckBox)
+        buttons = dialog.findChildren(QPushButton)
+        agree = next(b for b in buttons if "Agree" in b.text())
+        assert not choice.isChecked() and not agree.isEnabled()
+        assert any(b.isDefault() and "Decline" in b.text() for b in buttons)
+        action = next(choices)
+        if action == "decline":
+            return QDialog.Rejected
+        if action == "accept":
+            choice.click()
+            assert agree.isEnabled()
+        return QDialog.Accepted
+
+    monkeypatch.setattr(QDialog, "exec", decide)
+    assert not main.windows_terms(terms.parent, interactive=False)
+    assert not main.windows_terms(terms.parent, interactive=True)
+    assert not main.windows_terms(terms.parent, interactive=True)
+    assert not receipt.parent.exists()
+    assert main.windows_terms(terms.parent, interactive=True)
+    assert main.windows_terms(terms.parent, interactive=False)
+    assert main.windows_terms(terms.parent, interactive=True)
+    assert receipt.read_text("ascii") == main._TERMS_SHA256
+    original = terms.read_text("utf-8-sig")
+    terms.write_bytes(original.replace("\n", "\r\n").encode("utf-8"))
+    assert main.windows_terms(terms.parent, interactive=False)
+    messages = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a: messages.append(a[-1]))
+    terms.write_text(original[:-80], encoding="utf8")
+    assert not main.windows_terms(terms.parent, interactive=True)
+    assert "WINDOWS-TERMS.txt" in messages[0] and "reinstall" in messages[0]
+    terms.unlink()
+    assert not main.windows_terms(terms.parent, interactive=False)
+
+
+def test_windows_terms_reject_linked_receipt_and_preserve_files(terms, monkeypatch):
+    receipt = main._terms_receipt()
+    receipt.parent.mkdir(parents=True)
+    receipt.write_bytes(b"unrelated file")
+    monkeypatch.setattr(main, "_ask_terms", lambda text: True)
+    assert main.windows_terms(terms.parent, interactive=True)
+    assert not main.windows_terms(terms.parent, interactive=False)
+    assert receipt.read_bytes() == b"unrelated file"
+    receipt.unlink()
+    other = terms.parent / "fixture"
+    other.write_bytes(main._TERMS_SHA256.encode("ascii"))
+    try:
+        receipt.hardlink_to(other)
+    except OSError:
+        pytest.skip("Hard links unavailable")
+    assert not main.windows_terms(terms.parent, interactive=False)
+    assert main.windows_terms(terms.parent, interactive=True)
+    assert other.read_text("ascii") == main._TERMS_SHA256
+
+
+def test_windows_terms_missing_user_storage(terms, monkeypatch):
+    monkeypatch.delenv("LOCALAPPDATA")
+    monkeypatch.setattr(main, "_ask_terms", lambda text: True)
+    assert main.windows_terms(terms.parent, interactive=True)
+    assert not main.windows_terms(terms.parent, interactive=False)
 
 
 def test_unavailable_data_can_exit_without_creating_a_new_store(tmp_path, monkeypatch):

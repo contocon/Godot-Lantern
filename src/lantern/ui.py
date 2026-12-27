@@ -442,7 +442,7 @@ class Window(QMainWindow):
     def build(self):
         self.busy = True
         t = self.t
-        self.setWindowTitle("Godot Lantern   /   " + t("提灯", "v0.4.1"))
+        self.setWindowTitle("Godot Lantern   /   " + t("提灯 v0.4.2 Beta", "v0.4.2 Beta"))
         outer = box(h=True, g=0, style="base")
         self.setCentralWidget(outer.parentWidget())
         self.setStyleSheet(STYLE)
@@ -461,7 +461,7 @@ class Window(QMainWindow):
             w.setCheckable(True)
             self.nav.append(w)
         button(rail, t("English", "简体中文"), self.language, "globe")
-        label(rail, "   v0.4.1", "note")
+        label(rail, "0.4.2 Beta", "note")
         main = box(outer, g=0)
         bar = box(main, True, 12, 7, "bar")
         self.projects = combo(bar, stretch=1)

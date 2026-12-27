@@ -1,3 +1,4 @@
+import hashlib
 import os
 import sqlite3
 import sys
@@ -9,20 +10,107 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
 )
 
-from lantern.safe_paths import UnsafePath, local_path
+from lantern.safe_paths import UnsafePath, checked_input, local_path
 from lantern.ui import Window
 
 
 _STORAGE_ERRORS = (sqlite3.Error, OSError, UnsafePath)
+# Review changes to packaging/windows/WINDOWS-TERMS.txt before updating this
+# digest. Ignore the optional UTF-8 BOM and Git's Windows line endings.
+_TERMS_SHA256 = "c2ca00bc478cdd26f8b2e5b273a13ee1e6f5b74082b538868dab78791b52364b"
+
+
+def _terms_receipt():
+    """Keep consent per user, outside the portable payload and project data."""
+    profile = os.environ.get("LOCALAPPDATA")
+    if not profile or not Path(profile).is_absolute():
+        return None
+    folder = Path(profile) / "Godot Lantern" / "terms"
+    return local_path(folder / f"{_TERMS_SHA256}.accepted", missing=True)
+
+
+def _ask_terms(text):
+    dialog = QDialog()
+    dialog.setWindowTitle("Windows 附加条款 / Windows additional terms")
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel("提灯 · Godot Lantern    /    WINDOWS-TERMS.txt"))
+    body = QPlainTextEdit()
+    body.setReadOnly(True)
+    body.setTabChangesFocus(True)
+    body.setPlainText(text)
+    layout.addWidget(body, 1)
+    choice = QCheckBox("我已阅读并同意上述条款 / I have read and agree to these terms")
+    layout.addWidget(choice)
+    row = QHBoxLayout()
+    layout.addLayout(row)
+    row.addStretch()
+    decline = QPushButton("不同意并退出 / Decline and exit")
+    proceed = QPushButton("同意并继续 / Agree and continue")
+    row.addWidget(decline)
+    row.addWidget(proceed)
+    decline.clicked.connect(dialog.reject)
+    proceed.clicked.connect(dialog.accept)
+    proceed.setEnabled(False)
+    choice.toggled.connect(proceed.setEnabled)
+    decline.setDefault(True)
+    decline.setFocus()
+    bounds = dialog.screen().availableGeometry()
+    dialog.resize(min(740, bounds.width() - 28), min(600, bounds.height() - 48))
+    return dialog.exec() == QDialog.Accepted and choice.isChecked()
+
+
+def windows_terms(folder, *, interactive):
+    """Check the reviewed text even on repeat launches. Never auto-accept."""
+    try:
+        with checked_input(folder / "WINDOWS-TERMS.txt", limit=65536) as stream:
+            text = stream.read().decode("utf-8-sig").replace("\r\n", "\n")
+        if hashlib.sha256(text.encode("utf-8")).hexdigest() != _TERMS_SHA256:
+            raise ValueError
+    except (OSError, ValueError):
+        if interactive:
+            QMessageBox.critical(
+                None,
+                "提灯 / Godot Lantern",
+                "无法核对程序旁的 WINDOWS-TERMS.txt。请重新完整解压或安装提灯。\n"
+                "Cannot verify WINDOWS-TERMS.txt beside the EXE. "
+                "Extract the entire archive again or reinstall Godot Lantern.",
+            )
+        return False
+
+    expected = _TERMS_SHA256.encode("ascii")
+    try:
+        receipt = _terms_receipt()
+        if receipt is not None:
+            with checked_input(receipt, limit=len(expected)) as stream:
+                saved = stream.read()
+            if saved == expected:
+                return True
+    except (OSError, ValueError):
+        pass
+    if not interactive or not _ask_terms(text):
+        return False
+    try:
+        receipt = _terms_receipt()
+        if receipt is not None:
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            with local_path(receipt, missing=True).open("xb") as stream:
+                stream.write(expected)
+    except (OSError, ValueError):
+        # Consent is still valid for this run. Never replace an existing file.
+        pass
+    return True
 
 
 def _separate_window(original, text):
@@ -142,11 +230,15 @@ def startup_window():
 def main():
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Godot Lantern")
-    app.setApplicationVersion("0.4.1")
+    app.setApplicationVersion("0.4.2")
     app.setStyle("Fusion")
     app.setFont(QFont("Microsoft YaHei UI", 10))
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
     app.setWindowIcon(QIcon(str(base / "assets/lantern.svg")))
+    if getattr(sys, "frozen", False) and not windows_terms(
+        Path(sys.executable).parent, interactive=app.platformName() == "windows"
+    ):
+        return 1
     window = startup_window()
     if window is None:
         return 1

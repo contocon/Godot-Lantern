@@ -76,7 +76,7 @@ packaging/windows/RELINK.md
 packaging/windows/RUNTIME-NOTICES.md
 packaging/windows/THIRD_PARTY.md.in
 packaging/windows/WINDOWS-TERMS.txt
-packaging/windows/licenses/CPython-3.13.0-license.rst
+packaging/windows/licenses/CPython-3.13.17-license.rst
 packaging/windows/licenses/Expat.txt
 packaging/windows/licenses/GPL-3.0-only.txt
 packaging/windows/licenses/INNO-LICENSE.txt

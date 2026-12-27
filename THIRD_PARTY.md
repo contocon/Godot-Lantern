@@ -10,7 +10,7 @@ This package uses Qt Core, Gui, Widgets, Network, SVG, related plugins and trans
 
 - [Rebuild instructions](RELINK.md) and [the editable initializer modules](packaging/windows/qt-python-mesa/README.md)
 - [Qt third-party acknowledgments](packaging/windows/licenses/Qt-6.12.1/README.md), [Mesa](packaging/windows/qt-python-mesa/Mesa-llvmpipe.txt) and [LLVM](packaging/windows/qt-python-mesa/LLVM-3.6.2.txt)
-- Get Godot-Lantern-0.4.1-beta-mitnc-source.zip and Qt-6.12.1-source-archives.zip at the same download location as this package, free of charge. [Upstream sources and SHA-256](packaging/windows/licenses/Qt-6.12.1/SOURCES.txt) include qtbase, qtsvg, qtimageformats, qttranslations and pyside-setup (including Shiboken). Keep the matching sources available when redistributing.
+- Download `Godot-Lantern-0.4.2-beta-mitnc-source.zip` and `Qt-6.12.1-source-archives.zip` free of charge from the [same release as this package](https://github.com/contocon/Godot-Lantern/releases/tag/v0.4.2-beta-mitnc). [Upstream sources and SHA-256](packaging/windows/licenses/Qt-6.12.1/SOURCES.txt) include qtbase, qtsvg, qtimageformats, qttranslations and pyside-setup (including Shiboken). Keep the matching sources available when redistributing.
 
 ## Windows x64
 

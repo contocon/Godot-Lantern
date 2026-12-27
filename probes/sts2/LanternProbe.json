@@ -3,7 +3,7 @@
   "name": "LanternProbe",
   "author": "Godot Lantern",
   "description": "Local sampling of the Godot resource cache for Lantern.",
-  "version": "v0.4.1",
+  "version": "v0.4.2",
   "min_game_version": "0.113.0",
   "has_pck": false,
   "has_dll": true,

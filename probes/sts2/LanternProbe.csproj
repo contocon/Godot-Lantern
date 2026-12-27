@@ -11,7 +11,7 @@
     <RestoreFallbackFolders></RestoreFallbackFolders>
     <NuGetAudit>false</NuGetAudit>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
-    <Version>0.4.1</Version>
+    <Version>0.4.2</Version>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Measure.cs"/>

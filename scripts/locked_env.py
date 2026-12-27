@@ -20,7 +20,7 @@ LINE = re.compile(
     r"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)*) --hash=sha256:([a-f0-9]{64})"
     r"  # ([a-z0-9_]+-[0-9.]+-[a-z0-9_.]+-[a-z0-9_]+-(?:win_amd64|any)\.whl)"
 )
-DIRECT = {"pip", "setuptools", "pyside6-essentials", "pyinstaller", "pytest", "psutil", "pillow"}
+DIRECT = {"pip", "setuptools", "pyside6-essentials", "pyinstaller", "pytest", "psutil"}
 PIP = ("-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
        "--no-cache-dir", "--no-input", "--keyring-provider", "disabled")
 BINARY = ("--no-deps", "--only-binary=:all:", "--require-hashes")

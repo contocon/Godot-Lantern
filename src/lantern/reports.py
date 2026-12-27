@@ -297,7 +297,7 @@ b,h2,summary{color:#f5b95d}h1{font-size:24px}small,p{color:#b2bdce}table{width:1
 td,th{padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere;border-bottom:1px solid #343944}
 th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1d212a}summary{cursor:pointer}
 @media print{body,small,p,b,h2,summary,th{background:white;color:black}th{position:static}}
-</style><body><b>GODOT LANTERN　/　0.4.1</b>""")
+</style><body><b>GODOT LANTERN　/　0.4.2 Beta</b>""")
     write(
         f"<h1>{esc(d['name'])} · Godot {esc(d['version'])}</h1><small>{esc(d.get('created', ''))}</small>"
     )

@@ -1,5 +1,13 @@
 # Changes
 
+## [0.4.2 Beta](https://github.com/contocon/Godot-Lantern/releases/tag/v0.4.2-beta-mitnc) · 2026-12-27
+
+- Windows setup and portable builds now ask for explicit agreement to the Windows additional conditions on first launch. Acceptance is shared across builds for the same local user and terms. If it cannot be saved, it applies to that session only.
+- This release includes the six fixes reviewed in the local candidate below. Automatic rehearsal checks the staged assets before launch. Relative GDScript paths, Windows project history, storage recovery, reinstalling with retained data, and HTML run summaries have been corrected.
+- Back up `data` and rescan after upgrading. If assets changed between a previous scan and rehearsal, replay the affected scenes and select the new runs for your report. Older observations remain in history.
+- Refreshed the Windows build to CPython 3.13.17 and updated the runtime notices. Icon generation now uses Qt directly, removing the Pillow build dependency.
+- Both unsigned Windows builds include Python. The [download guide](README.md) lists the package names and checksum steps. Static analysis supports Godot 4 projects and standalone PCK v2/v3.
+
 ## 0.4.1 Beta · Local maintenance candidate · 2026-12-27
 
 Codex fixed six issues from the Windows review. Rehearsal checks the scanned assets before launch and requests a rescan on content changes. Relative GDScript load and preload paths follow their respective roots. Windows case variants share history for the same existing project. A startup dialog offers separate storage when the database is unavailable. Setup recognizes a retained data folder. HTML distinguishes missing or unselected sessions from zero observed loads.

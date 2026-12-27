@@ -2,6 +2,12 @@
 
 开发环境及用户版安装见 [README](../README.zh-CN.md)。开发支持范围由 pyproject.toml 指定。发行环境采用 Windows x64、CPython 3.13，仅使用普通 x64 构建。请先在无凭据的干净系统上验证 CPython 的来源与签名，从经过审查的提交运行脚本。
 
+## 0.4.2 Beta 的构建环境
+
+2026-12-27 · 使用 [Python 官方 NuGet 分发](https://www.nuget.org/packages/python/3.13.17) 的常规 x64 解释器，CPython 3.13.17 自带 pip 26.2.2。下载文件 python.3.13.17.nupkg 的 SHA-256 为 dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5。用 dotnet nuget verify 检查仓库签名，用 Get-AuthenticodeSignature 检查 python.exe 和 python313.dll 的 Python Software Foundation 签名。解压后用 tools 目录下的 python.exe 替换下文的 py -3.13，发行打包同样使用该解释器。
+
+对照 NuGet 包内容复核 21 个 Python 运行库文件，20 个摘要有更新。按 5aece38 版本的核对规则检查 PyPI 元数据和本地文件摘要，保留 16 个 wheel，包括 pip 26.3.1。构建图标改用已有的 Qt 和 Python 标准库，移除 Pillow。Python 条款及相关组件声明见 [Windows 运行库说明](../packaging/windows/RUNTIME-NOTICES.md)。
+
 ## 从锁文件准备全新环境
 
 在源码根目录打开 PowerShell 7，使用受信任的 Python 启动器。下面两条命令任选其一，输出目录必须尚未创建。
@@ -13,7 +19,7 @@ py -3.13 -I scripts/locked_env.py --dest .venv --wheelhouse D:\reviewed\wheels
 
 第一条从 [PyPI 官方索引](https://pypi.org/simple/) 下载已批准的 wheel。第二条完全离线，目录中只允许锁列出的原名文件。请核对命令返回 0、pip check 成功及最终包清单匹配。失败时换一个新目录重新准备，不复用半成品。发行入口会另建自己的环境。
 
-[锁文件](../requirements/windows-py313.lock) 固定每个项目、版本、文件名和文件字节的 SHA-256，覆盖运行、测试、PyInstaller、setuptools 后端及其传递依赖。首版于 2026-12-27 在 CPython 3.13.0 自带 pip 24.2 上下载，使用仓库内 scripts/review_wheels.py 和 PyPI 的版本 JSON 逐个核对文件名、大小、上传来源、撤回状态及哈希。17 个 wheel 中包含 pip 26.3.1。核验版本元数据和文件摘要之后仍需审查代码来源及信任变更。
+[锁文件](../requirements/windows-py313.lock) 固定每个项目、版本、文件名和文件字节的 SHA-256，覆盖运行、测试、PyInstaller、setuptools 后端及其传递依赖。首版于 2026-12-27 在 CPython 3.13.0 自带 pip 24.2 上下载，使用仓库内 scripts/review_wheels.py 和 PyPI 的版本 JSON 逐个核对文件名、大小、上传来源、撤回状态及哈希。当时的 17 个 wheel 中包含 pip 26.3.1。核验版本元数据和文件摘要之后仍需审查代码来源及信任变更。
 
 准备环境时，CPython 自带的 ensurepip 为新环境提供初始 pip。脚本排除用户站点和非必要环境变量，将 pip 配置指向系统空设备，禁用缓存、交互、密钥环与自动版本检查，拒绝外加索引、链接、可信主机、约束和目标覆盖。下载和安装都要求哈希与二进制，关闭依赖自动扩展。安装时仅访问经核验的临时 wheel 目录，并复核最终清单及依赖闭包。项目源码由发行入口直接从 src 构建。可参考 [pip 安全安装](https://pip.pypa.io/en/stable/topics/secure-installs/) 与 [pip 配置](https://pip.pypa.io/en/stable/topics/configuration/)。
 

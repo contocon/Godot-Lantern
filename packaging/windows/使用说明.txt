@@ -1,4 +1,9 @@
-﻿提灯 v0.4.1 Beta · Windows 10/11 x64
+﻿提灯 v0.4.2 Beta · Windows 10/11 x64
+https://github.com/contocon/Godot-Lantern/releases/tag/v0.4.2-beta-mitnc
+
+安装版  Godot-Lantern-0.4.2-beta-mitnc-Setup.exe
+便携版  Godot-Lantern-0.4.2-beta-mitnc-Portable.zip
+两版均未签名。运行前请核对发布来源及下载文件的 SHA-256，参阅 README.zh-CN.md。
 
 运行或转发前请阅读并同意 WINDOWS-TERMS.txt 中关于 Python 内嵌微软代码的附加条件。
 提灯及 Beacon 自有内容采用 MITNC-1.0。Qt、PySide6、Shiboken6 6.12.1 采用 LGPLv3。
@@ -8,12 +13,13 @@
 免装 Python。若提示缺少 MSVCP140 或 VCRUNTIME140，请从微软获取 VC++ v14 x64 运行库。
 https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
 
-1. 安装版可直接启动。升级时退出提灯并选回原安装目录，卸载请运行安装目录里的 unins000.exe，data 将保留。
+1. 安装版按向导选择可写的空目录。升级时退出提灯并选回原安装目录，卸载请运行安装目录里的 unins000.exe，data 将保留。
    若原目录仅剩 data 且含有效的 lantern.db，可选回原目录重装。还有其他文件时请另选空目录，保留旧数据。
    若启动时无法打开数据库，请先备份整个数据目录。可在提示窗口选择独立空目录继续，下次选回该目录即可。
    便携版请把整个 ZIP 解压到可写目录，保留 _internal、examples、probes 和 licenses。
-2. 双击 Godot-Lantern.exe，首次使用默认中文，可在左侧切换 English。
-   已自带 Python 运行环境。扫描工程、分析 PCK 或导入日志可以直接使用。
+2. 首次打开 Godot-Lantern.exe 时，阅读 Windows 附加条款，勾选同意并点「同意并继续」。
+   两版共用当前用户对同一份条款的确认。若无法保存，仅本次有效。请保留程序旁的 WINDOWS-TERMS.txt。
+   默认显示中文，可在左侧切换 English。静态扫描工程、分析独立 PCK v2/v3 或导入日志无需安装 Godot。
 3. 点「打开示例 · Beacon」即可体验扫描。修改工程资源后请先重新扫描，再点「试玩并分析」。
    点击「试玩并分析」，按提示选择本机 Godot 4 标准版 EXE（验收用 4.7）。
    仅运行可信工程。确认后提灯创建测试副本，自动接入探针。
@@ -21,7 +27,8 @@ https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
 4. 《杀戮尖塔 2》探针位于 probes\sts2，适配 Windows v0.113.0。请准备 .NET 9 SDK，确认后在可信测试副本上编译。
    首次启用见 docs\enhanced.md。请自行提供游戏副本。包内没有游戏和 Godot 引擎。
 
-默认数据目录为程序旁的 data，可用 LANTERN_HOME 指定位置。升级前备份 data。
+默认数据目录为程序旁的 data，可用 LANTERN_HOME 指定位置。升级前备份 data，升级后重新扫描。
+若旧版扫描后改过素材，请重新试玩对应场景，在「运行追踪」只勾选新记录再导出。
 分享时保留许可、配套源码和下载条款。请勿打包用过的目录，以免带出路径、日志或存档。
 运行工程时仍须留意联网行为及固定路径写入。请自行复核资源用途。
 

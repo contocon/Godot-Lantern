@@ -59,7 +59,7 @@ if ($StageOnly) {
 }
 [IO.Directory]::CreateDirectory("$pwd/dist") | Out-Null
 $out = "$pwd/dist/Godot-Lantern"
-$zip = "$pwd/dist/Godot-Lantern-0.4.1-beta-mitnc-win64.zip"
+$zip = "$pwd/dist/Godot-Lantern-0.4.2-beta-mitnc-win64.zip"
 if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $zip)) { throw 'Existing dist preserved.' }
 Compress-Archive -LiteralPath $filtered -DestinationPath "$stage/dev.zip"
 [IO.Directory]::Move($filtered, $out)

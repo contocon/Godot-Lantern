@@ -15,9 +15,10 @@ button{font:inherit;font-weight:700;border-radius:9px;border:0;background:#ffcc7
 <main>
 <header><svg aria-hidden="true" width="37" height="44" viewBox="0 0 36 44"><path fill="none" stroke="#ffcc70" stroke-width="2.4" d="M12 10a6 6 0 1 1 12 0M5 12h26L27 34H9ZM6 38h24"/><path fill="#ffcc70" d="M19 16q11 14-1 15-10-1 1-15"/></svg> GODOT LANTERN　提灯　/　@@VERSION BETA</header>
 <h1>提灯 · Windows x64</h1>
-<p>适用于 Windows 10 / 11。两种版本都已包含 Python。运行 Godot 工程时，请另备 Godot 4 引擎。</p>
+<p>适用于 Windows 10 / 11。两种版本都已包含 Python。静态扫描工程和独立 PCK v2/v3 无需 Godot。试玩工程请另备匹配的 Godot 4 编辑器。</p>
+<p>本版未签名。运行前请核对来源和 <a href="SHA256SUMS.txt">SHA-256</a>。首次打开安装版或便携版的 Godot-Lantern.exe 时，请阅读并勾选同意 Windows 附加条款。系统按当前用户和条款内容记住选择，保存失败时仅本次有效。</p>
 <section><h2>安装版</h2>
-<p>按向导选择目录，可选桌面快捷方式。只为当前用户安装。升级时选回原目录，卸载请运行安装目录中的 unins000.exe。</p>
+<p>按向导选择目录，可选桌面快捷方式。只为当前用户安装。升级前退出提灯并备份数据，升级时选回原目录，卸载请运行安装目录中的 unins000.exe。</p>
 <a href="@@SETUP" download style="display:inline-block;border-radius:8px;text-decoration:none;background:#ffcc70;color:#171921;padding:11px 24px;font-weight:700;margin-top:12px">下载安装程序　@@SIZE</a>
 <p><small>请阅读安装向导中的许可和 Windows 附加条件。</small></p><details><summary>启动时提示临时目录拒绝访问？</summary><p>把 <a href="Start-Setup.cmd" download>备用启动脚本</a> 和原名安装程序放在同一可写的个人文件夹，双击脚本。它只为本次安装将临时目录设在该处。也可直接选下面的便携版。</p></details></section>
 <section><h2>便携版 · 解压后运行 Godot-Lantern.exe</h2>
