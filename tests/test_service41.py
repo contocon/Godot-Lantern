@@ -161,3 +161,27 @@ def test_abort_preserves_state(tmp_path, monkeypatch, code, stop, synthetic_sts)
     )
     assert Fake.started
     assert any("Interrupted" in warning for warning in run["warnings"])
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        "CREATE TABLE drawings(id INTEGER, layer TEXT);",
+        "CREATE TABLE settings(key TEXT PRIMARY KEY,val TEXT);"
+        "CREATE TABLE sessions(id INTEGER PRIMARY KEY, root TEXT, body BLOB);"
+        "CREATE TABLE snapshots(id INTEGER, filename TEXT);",
+    ],
+)
+def test_unrecognized_database_is_preserved(tmp_path, monkeypatch, schema):
+    import sqlite3
+    from contextlib import closing
+
+    monkeypatch.setenv("LANTERN_HOME", str(tmp_path))
+    path = tmp_path / "lantern.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(schema)
+    before = path.read_bytes()
+    with pytest.raises(sqlite3.DatabaseError):
+        service.Store()
+    assert path.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [path]

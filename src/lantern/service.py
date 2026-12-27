@@ -208,12 +208,33 @@ class Store:
         self.home.mkdir(parents=True, exist_ok=True)
         self._rescan_required = set()
         with self.db() as db:
+            # An existing SQLite file can belong to another program or be an
+            # interrupted copy. Never attempt a partial schema repair on startup.
+            if db.execute("PRAGMA page_count").fetchone()[0]:
+                required = {
+                    "settings": {"key", "val"},
+                    "snapshots": {"id", "root", "created", "body"},
+                    "sessions": {"id", "root", "body"},
+                }
+                tables = {
+                    name for (name,) in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+                for table, fields in required.items():
+                    if table not in tables or not fields.issubset(
+                        row[1] for row in db.execute(f"PRAGMA table_info({table})")
+                    ):
+                        raise sqlite3.DatabaseError("Unrecognized Lantern database")
+                return
             db.executescript("""
+                BEGIN;
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,val TEXT);
                 CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY,root TEXT,created TEXT,body BLOB);
                 CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY,root TEXT,body BLOB);
                 CREATE INDEX IF NOT EXISTS ix_scan ON snapshots(root);
                 CREATE INDEX IF NOT EXISTS ix_run ON sessions(root);
+                COMMIT;
             """)
 
     @contextmanager
