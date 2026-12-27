@@ -3,7 +3,6 @@ _weakrefset.pyc
 abc.pyc
 codecs.pyc
 collections/__init__.pyc
-collections/abc.pyc
 copyreg.pyc
 encodings/__init__.pyc
 encodings/aliases.pyc
