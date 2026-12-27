@@ -19,9 +19,9 @@ This checkout contains source code. Follow [Build from a checkout](#build-from-a
 ## Quick start
 
 1. Extract the entire portable archive to a writable folder. Run Godot-Lantern.exe. Keep _internal next to it. Click English in the left rail.
-2. Drop a folder, project.godot or standalone .pck, or use Open project. Try examples/beacon first. Opening a project saves a snapshot and never starts Godot.
-3. Filter Resources, double-click a file for evidence, or use the context menu to explore dependencies and sources. Expand the tree for indirect links. Inspect missing targets and cycles. Compare any two snapshots after rescanning.
-4. Click **Play & analyze** on a trusted project. Select a matching Godot editor if prompted. Confirm to stage a temporary copy, register the probe and import its assets automatically. After closing the game, review newly observed paths and remaining candidates. Under Runtime, choose sessions to merge or import saved logs.
+2. Click **Open Beacon sample** to scan the included example. You can also drop a folder, project.godot or standalone .pck, or use Open. Scans save a snapshot without launching Godot.
+3. Overview shows a dash until you have a run selected. The percentage counts files observed in the selected runs. Filter Resources, double-click a file for evidence, or use the context menu to explore dependencies and sources. Expand the tree for indirect links. Inspect missing targets and cycles. Compare any two snapshots after rescanning.
+4. Click **Play & analyze** on a trusted project. Select a matching Godot editor if prompted. If it moved, use Browse in Settings, save the new path and try again. Confirm to stage a temporary copy, register the probe and import its assets automatically. After closing the game, review newly observed paths and remaining candidates. Under Runtime, choose sessions to merge or import saved logs.
 5. Export a standalone HTML report, CSV inventory or JSON data set. Export outside the project. Review names and paths before sharing. See [technical validation](docs/feasibility.md) and [example expectations](examples/expected.json).
 
 ## Release packages

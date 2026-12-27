@@ -93,7 +93,7 @@ def test_play_and_review(screen, tmp_path, monkeypatch):
     assert [row[0] for row in w.files.model.items] == ["review.svg"]
     assert "入口" in w.review_reason({"review_reason": "unreachable"})
     w.language()
-    assert w.playbtn.text() == "Play & analyze"
+    assert w.playbtn.text() == "Play && analyze"  # Qt renders && as a literal &.
     assert "dynamic paths" in w.review_reason({"review_reason": "unobserved"})
 
 

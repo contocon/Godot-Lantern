@@ -71,7 +71,8 @@ def viewer(rehearsal, monkeypatch):
 def settle(w):
     deadline = time.monotonic() + 20
     while w.job and time.monotonic() < deadline:
-        QTest.qWait(10)
+        QApplication.processEvents()
+        time.sleep(0.01)  # Let the Python scan thread run between Qt events.
     assert not w.job
 
 
@@ -368,15 +369,76 @@ def test_script_changed_before_launch(rehearsal, automatic):
     assert script.read_text() == "# modified"
 
 
-def test_missing_configured_engine_stays_static(viewer, rehearsal, monkeypatch):
+@pytest.mark.parametrize("en", [False, True])
+def test_beacon_from_start_is_static(viewer, tmp_path, monkeypatch, en):
+    w = viewer
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(service, "find_engine", lambda: pytest.fail("Engine lookup"))
+    if en:
+        w.language()
+    w.nav[6].click()
+    w.nav[0].click()
+    QApplication.processEvents()
+    assert w.demo.isVisible() and w.nav[0].isChecked()
+    assert w.demo.text() == ("Open Beacon sample" if en else "打开示例 · Beacon")
+    w.demo.setFocus()
+    QTest.keyClick(w.demo, Qt.Key_Space)
+    assert not w.demo.isEnabled()
+    settle(w)
+    assert not w.failures and w.stack.currentIndex() == 0
+    assert Path(w.root) == Path(__file__).resolve().parents[1] / "examples/beacon"
+    assert "main.tscn" in w.data["files"] and not w.db.runs(w.root)
+    assert len(w.db.history(w.root)) == 1
+    assert w.metrics[1][0].text() == "—"
+    assert w.metrics[1][1].text() == ("No runs yet" if en else "暂无运行记录")
+
+
+def test_missing_sample_leaves_file_picker_available(viewer, tmp_path, monkeypatch):
+    w = viewer
+    monkeypatch.setattr(ui, "BEACON", tmp_path / "absent" / "project.godot")
+    w.language()
+    QApplication.processEvents()
+    assert w.demo.isHidden() and w.choose.isVisible() and w.choose.isEnabled()
+    assert not w.job and not w.failures
+
+
+def test_zero_observed_differs_from_no_selected_runs(viewer, rehearsal, tmp_path):
+    root, _ = rehearsal
+    w = viewer
+    w.open_project(root)
+    settle(w)
+    log = tmp_path / "test.log"
+    log.write_text("Godot Engine v4.7\nLoading resource: res://a.svg\n")
+    w.db.trace(w.root, w.raw, "Attempt", "", log, lambda: False)
+    w.update_pages()
+    assert w.metrics[1][0].text() == "0.0%"
+    item = w.sessions.topLevelItem(0)
+    item.setCheckState(0, Qt.Unchecked)
+    assert [v.text() for v in w.metrics[1]] == ["—", "未勾选记录"]
+    item.setCheckState(0, Qt.Checked)
+    assert w.metrics[1][0].text() == "0.0%"
+
+
+@pytest.mark.parametrize("mode", ["auto", "manual", "enhanced"])
+def test_missing_configured_engine_stays_static(viewer, rehearsal, monkeypatch, mode):
     root, exe = rehearsal
     w = viewer
+    if mode == "manual":
+        w.language()
+    w.engine.setText(str(exe))
     w.open_project(root)
     settle(w)
     exe.unlink()
     monkeypatch.setattr(
         service, "find_engine", lambda: pytest.fail("Unexpected fallback")
     )
-    w.playbtn.click()
+    monkeypatch.setattr(
+        QInputDialog, "getText", lambda *a, **kw: pytest.fail("Premature name prompt")
+    )
+    w.enhanced.setChecked(mode == "enhanced")
+    (w.playbtn if mode == "auto" else w.testbtn).click()
     assert len(w.failures) == 1 and not w.job
+    assert w.stack.currentIndex() == 6 and w.engine.selectedText() == str(exe)
+    assert ("Save settings" if w.en else "保存设置") in w.failures[0]
+    assert str(exe) not in w.failures[0] and w.db.setting("engine") == str(exe)
     assert not w.db.runs(root)

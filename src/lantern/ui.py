@@ -58,6 +58,10 @@ ASSETS = (
     if getattr(sys, "frozen", False)
     else Path(__file__).resolve().parents[2]
 ) / "assets"
+# PyInstaller puts icons in _internal, but ships editable examples beside the EXE.
+BEACON = (
+    Path(sys.executable).parent if getattr(sys, "frozen", False) else ASSETS.parent
+) / "examples/beacon/project.godot"
 GOLD = "#F5B95D"
 BLUE = "#82AFFF"
 GREEN = "#57C9A0"
@@ -470,7 +474,7 @@ class Window(QMainWindow):
         self.openbtn.setToolTip(t("打开工程或 PCK 发行包", "Open project or PCK"))
         self.scanbtn = button(bar, t("重新扫描", "Rescan"), self.scan, "refresh")
         self.playbtn = button(
-            bar, t("试玩并分析", "Play & analyze"), self.play, "play", "action"
+            bar, t("试玩并分析", "Play && analyze"), self.play, "play", "action"
         )
         self.playbtn.setToolTip(
             t(
@@ -524,7 +528,7 @@ class Window(QMainWindow):
             i = 7
         self.stack.setCurrentIndex(i)
         for j, w in enumerate(self.nav):
-            w.setChecked(j == i)
+            w.setChecked(j == i or (i == 7 and j == 0))
 
     def language(self):
         if not self.job:
@@ -564,17 +568,27 @@ class Window(QMainWindow):
                 "Drop a project folder, project.godot or .pck file here.",
             ),
         )
+        actions = box(drop, True)
         self.choose = button(
-            drop,
+            actions,
             t("选择工程或发行包", "Choose project or PCK"),
             self.open_file,
             style="action",
         )
+        self.demo = button(
+            actions,
+            t("打开示例 · Beacon", "Open Beacon sample"),
+            lambda: self.open_project(BEACON),
+        )
+        try:
+            launch.regular(BEACON)
+        except (OSError, ValueError):
+            self.demo.hide()
         label(
             drop,
             t(
-                "静态扫描只读文件。启动游戏前会请你确认。",
-                "Scanning reads files only. Running code requires your confirmation.",
+                "扫描无需安装 Godot。启动游戏前会请你确认。",
+                "Scan without Godot. Running a project requires confirmation.",
             ),
             "note",
         )
@@ -1181,11 +1195,36 @@ class Window(QMainWindow):
             self.engine.setText(path)
         return path
 
+    def project_engine(self, *, automatic):
+        """Resolve a project editor before prompting for a name or launch approval."""
+        engine = self.db.setting("engine", "")
+        if not engine:
+            if automatic:
+                engine = service.find_engine()
+            return engine or self.engine_dialog()
+        try:
+            launch.program(engine)
+        except (OSError, ValueError):
+            self.go(6)
+            self.engine.setFocus()
+            self.engine.selectAll()
+            self.error(
+                self.t(
+                    "已保存的 Godot 路径不可用。请点「浏览」选择 Godot 4 程序，"
+                    "再点「保存设置」后重试。",
+                    "The saved Godot path is unavailable. Click Browse to select "
+                    "the Godot 4 executable, then Save settings and try again.",
+                )
+            )
+            return ""
+        return engine
+
     def controls(self):
         idle = not self.job
         active = idle and self.data is not None
         self.projects.setEnabled(idle)
         self.choose.setEnabled(idle)
+        self.demo.setEnabled(idle)
         self.openbtn.setEnabled(idle)
         for w in [
             self.scanbtn,
@@ -1203,7 +1242,10 @@ class Window(QMainWindow):
         self.meter.setVisible(not idle)
         self.stop.setVisible(not idle and self.can_cancel)
         self.stop.setEnabled(True)
-        for w in self.nav[:6]:
+        self.nav[0].setText(
+            "   " + (self.t(*NAV[0][1:]) if self.data else self.t("开始", "Start"))
+        )
+        for w in self.nav[1:6]:
             w.setEnabled(self.data is not None)
 
     def recent(self):
@@ -1401,11 +1443,9 @@ class Window(QMainWindow):
         if kind == "sts2":
             engine = str(Path(self.root).with_suffix(".exe"))
         else:
-            engine = self.db.setting("engine", "")
+            engine = self.project_engine(automatic=True)
             if not engine:
-                engine = service.find_engine() or self.engine_dialog()
-                if not engine:
-                    return
+                return
         try:
             plan = launch.review(
                 self.db.home, self.root, self.raw, engine, automatic=True
@@ -1455,7 +1495,7 @@ class Window(QMainWindow):
         if self.job or not self.data:
             return
         t = self.t
-        engine = self.db.setting("engine", "")
+        engine = ""
         log = ""
         options = {"enhanced": True} if self.enhanced.isChecked() else {}
         if importing:
@@ -1509,10 +1549,9 @@ class Window(QMainWindow):
                 )
                 return
         else:
+            engine = self.project_engine(automatic=False)
             if not engine:
-                engine = self.engine_dialog()
-                if not engine:
-                    return
+                return
         name, ok = QInputDialog.getText(
             self,
             t("运行追踪", "Runtime"),
@@ -1889,9 +1928,10 @@ class Window(QMainWindow):
         self.reviewbtn.setText(t("查看待检查 ", "Review ") + f"{counts['review']:,}")
         self.resource_rows = list(rows.values())
         self.filter_kind()
+        group_unit = t("组", "group" if len(groups) == 1 else "groups")
         self.dupinfo.setText(
             f"{len(groups)} "
-            + t("组", "groups")
+            + group_unit
             + "   /   "
             + t("可节省 ", "Potential ")
             + size(stats["saved"])
@@ -1916,8 +1956,15 @@ class Window(QMainWindow):
                 f"{stats['observed']:,} / {len(files):,}",
             ),
             (size(stats["review"]), f"{counts['review']:,} " + unit),
-            (size(stats["saved"]), f"{len(groups):,} " + t("组重复", "groups")),
+            (size(stats["saved"]), f"{len(groups):,} " + t("组重复", group_unit)),
         ]
+        if not self.chosen:
+            hint = (
+                t("未勾选记录", "No runs selected")
+                if self.sessions.topLevelItemCount()
+                else t("暂无运行记录", "No runs yet")
+            )
+            nums[1] = ("—", hint)
         for (value, desc), (n, m) in zip(self.metrics, nums):
             value.setText(n)
             desc.setText(m)
