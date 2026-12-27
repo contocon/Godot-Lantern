@@ -1,6 +1,8 @@
 # Godot Lantern · 提灯
 
-**Windows setup**　Run the setup EXE and choose an empty writable folder. Close Lantern and select its existing installation to update. Run unins000.exe in that folder to uninstall. Local data is retained. The portable ZIP can be unpacked directly.
+**Windows setup**　Run the setup EXE and choose an empty writable folder. Close Lantern and select its existing installation to update. Run unins000.exe in that folder to uninstall. If the folder contains only data with a valid lantern.db after uninstall, select it again to reinstall and keep your history. If other files remain, leave them in place and choose an empty folder. The portable ZIP can be unpacked directly.
+
+**If the database cannot open**, back up the whole data folder. Choose a separate empty folder in the startup dialog to continue. The default is data-recovery beside data. Original records stay in place. Select the same recovery folder next time or set LANTERN_HOME to it before launching.
 
 Windows 10/11 x64 · Requires the system Visual C++ v14 runtime. [Windows conditions](packaging/windows/WINDOWS-TERMS.txt) · [Third-party notices and LGPLv3 sources](THIRD_PARTY.md) · [Rebuilding](RELINK.md)
 
@@ -20,8 +22,8 @@ This checkout contains source code. Follow [Build from a checkout](#build-from-a
 
 1. Extract the entire portable archive to a writable folder. Run Godot-Lantern.exe. Keep _internal next to it. Click English in the left rail.
 2. Click **Open Beacon sample** to scan the included example. You can also drop a folder, project.godot or standalone .pck, or use Open. Scans save a snapshot without launching Godot.
-3. Overview shows a dash until you have a run selected. The percentage counts files observed in the selected runs. Filter Resources, double-click a file for evidence, or use the context menu to explore dependencies and sources. Expand the tree for indirect links. Inspect missing targets and cycles. Compare any two snapshots after rescanning.
-4. Click **Play & analyze** on a trusted project. Select a matching Godot editor if prompted. If it moved, use Browse in Settings, save the new path and try again. Confirm to stage a temporary copy, register the probe and import its assets automatically. After closing the game, review newly observed paths and remaining candidates. Under Runtime, choose sessions to merge or import saved logs.
+3. Overview and HTML reports show a dash until you have a run selected. The percentage counts files observed in the selected runs. Filter Resources, double-click a file for evidence, or use the context menu to explore dependencies and sources. Expand the tree for indirect links. Inspect missing targets and cycles. Compare any two snapshots after rescanning.
+4. Rescan after editing assets. Click **Play & analyze** on a trusted project. If a scanned asset changed, Lantern stops before launch and asks you to rescan. Select a matching Godot editor if prompted. If it moved, use Browse in Settings, save the new path and try again. Confirm to stage a temporary copy, register the probe and import its assets automatically. After closing the game, review newly observed paths and remaining candidates. Under Runtime, choose sessions to merge or import saved logs.
 5. Export a standalone HTML report, CSV inventory or JSON data set. Export outside the project. Review names and paths before sharing. See [technical validation](docs/feasibility.md) and [example expectations](examples/expected.json).
 
 ## Release packages

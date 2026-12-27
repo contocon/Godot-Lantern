@@ -1,5 +1,9 @@
 # Changes
 
+## 0.4.1 Beta · Local maintenance candidate · 2026-12-27
+
+Codex fixed six issues from the Windows review. Rehearsal checks the scanned assets before launch and requests a rescan on content changes. Relative GDScript load and preload paths follow their respective roots. Windows case variants share history for the same existing project. A startup dialog offers separate storage when the database is unavailable. Setup recognizes a retained data folder. HTML distinguishes missing or unselected sessions from zero observed loads.
+
 ## 0.4.1 Beta · MITNC edition · 2026-12-25
 
 Lantern and Beacon use [MITNC-1.0](LICENSE). The application code is unchanged from 0.4.1.

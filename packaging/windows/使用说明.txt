@@ -9,10 +9,12 @@
 https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
 
 1. 安装版可直接启动。升级时退出提灯并选回原安装目录，卸载请运行安装目录里的 unins000.exe，data 将保留。
+   若原目录仅剩 data 且含有效的 lantern.db，可选回原目录重装。还有其他文件时请另选空目录，保留旧数据。
+   若启动时无法打开数据库，请先备份整个数据目录。可在提示窗口选择独立空目录继续，下次选回该目录即可。
    便携版请把整个 ZIP 解压到可写目录，保留 _internal、examples、probes 和 licenses。
 2. 双击 Godot-Lantern.exe，首次使用默认中文，可在左侧切换 English。
    已自带 Python 运行环境。扫描工程、分析 PCK 或导入日志可以直接使用。
-3. 想体验自动追踪，可将 examples\beacon\project.godot 拖进窗口。
+3. 点「打开示例 · Beacon」即可体验扫描。修改工程资源后请先重新扫描，再点「试玩并分析」。
    点击「试玩并分析」，按提示选择本机 Godot 4 标准版 EXE（验收用 4.7）。
    仅运行可信工程。确认后提灯创建测试副本，自动接入探针。
    等示例显示 Passed 后关闭示例窗口，在提灯查看记录。

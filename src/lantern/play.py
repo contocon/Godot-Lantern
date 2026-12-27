@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -14,7 +15,16 @@ from uuid import uuid4
 from . import children
 from .autoload import attach, import_project
 from .enhanced import profile
-from .launch import check_tree, directory_id, fingerprint, program, regular
+from .launch import (
+    ASSET_CHANGED,
+    asset_stamp,
+    check_digest,
+    check_tree,
+    directory_id,
+    fingerprint,
+    program,
+    regular,
+)
 from .safe_paths import InputLimitError, UnsafePath, checked_input, local_path
 
 DATA = "data_sts2_windows_x86_64"
@@ -78,15 +88,19 @@ def find_engine():
     return ""
 
 
-def _write_copy(entry, out, cancelled):
+def _write_copy(entry, out, cancelled, *, hash_contents=False):
+    digest = hashlib.sha256() if hash_contents else None
     with checked_input(entry) as src, local_path(out, missing=True).open("xb") as dst:
         while block := src.read(2**20):
             if cancelled():
                 raise InterruptedError
             dst.write(block)
+            if digest is not None:
+                digest.update(block)
+    return digest.hexdigest() if digest is not None else None
 
 
-def _copy(source, dest, game, cancelled, progress):
+def _copy(source, dest, game, cancelled, progress, *, project_files=()):
     source = local_path(source)
     dest = local_path(dest, missing=True)
     if dest.is_relative_to(source) or dest.exists():
@@ -134,6 +148,8 @@ def _copy(source, dest, game, cancelled, progress):
         raise OSError("磁盘空间不足 / Insufficient disk space")
     local_path(dest, missing=True).mkdir()
     owner = directory_id(dest)
+    pending = dict(project_files)
+    copied = {}
     progress(0, len(files))
     for n, (entry, before) in enumerate(files, 1):
         if cancelled():
@@ -146,14 +162,36 @@ def _copy(source, dest, game, cancelled, progress):
             or directory_id(dest) != owner
         ):
             raise UnsafePath("路径已改变 / Source or destination changed during copy")
-        out = dest / entry.relative_to(source)
+        relative = entry.relative_to(source)
+        out = dest / relative
         local_path(out.parent, root=dest, missing=True).mkdir(
             parents=True, exist_ok=True
         )
-        _write_copy(entry, out, cancelled)
+        key = relative.as_posix()
+        if key in pending:
+            digest = _write_copy(entry, out, cancelled, hash_contents=True)
+            check_digest(key, pending.pop(key), digest)
+            copied[key] = asset_stamp(out)
+        else:
+            _write_copy(entry, out, cancelled)
         if n % 100 == 0 or n == len(files):
             progress(n, len(files))
+    if pending:
+        raise UnsafePath(ASSET_CHANGED)
     progress(0, 0)
+    return copied
+
+
+def copy_project(plan, cancelled, progress):
+    """Check bytes during staging, before allocating traces or running the editor."""
+    return _copy(
+        plan.root,
+        plan.target,
+        False,
+        cancelled,
+        progress,
+        project_files=plan.project_files,
+    )
 
 
 def _install(folder, env, log, cancelled, plan):
@@ -295,8 +333,8 @@ def stage(home, root, engine, tmp, capture, env, cancelled, progress, plan):
         raise ValueError("自动试玩目标已更改 / Automatic target changed")
     folder = tmp / "play"
     if kind == "godot":
-        _copy(Path(root), folder, False, cancelled, progress)
-        plan.verify_scripts(folder, cancelled)
+        # Verify the actual code in the copy before editor plugins can run.
+        plan.verify_project(folder, cancelled, before_import=True)
         plan.verify()
         attach(folder, PROBES / "lantern_probe.gd")
         config = fingerprint(folder / "project.godot")

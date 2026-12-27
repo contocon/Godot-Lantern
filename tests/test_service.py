@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -107,3 +108,41 @@ def test_relative_home_and_uid_preserved():
     paths = ["ui/1/home/a.gd", "ui/1/home/b.gd", "uid://xyz"]
     assert clean(paths) == paths
     assert clean(r"C:\Users\private\file") == "[local]"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows spelling aliases")
+def test_windows_project_spelling(sample, tmp_path):
+    root, store, snapshot = sample
+    variant = root.with_name("DEMO")
+    if not variant.exists():
+        pytest.skip("case-sensitive volume")
+    assert variant.samefile(root)
+    log = tmp_path / "case.log"
+    log.write_text("Completed load for: 'res://a.tscn'\n", encoding="utf8")
+    run = store.trace(root, snapshot, "first", "", log, lambda: False)
+    assert store.history(variant) == store.history(root)
+    assert store.runs(variant / "project.godot") == [run]
+    # Existing releases used the exact spelling supplied to the file picker.
+    with store.db() as db:
+        db.execute("UPDATE sessions SET root=?", (str(variant),))
+        db.execute("UPDATE snapshots SET root=?", (str(variant),))
+    second = store.scan(root, [], lambda *_: None, lambda: False)
+    assert [i for i, _ in store.history(variant)] == [
+        second["snapshot_id"], snapshot["snapshot_id"]
+    ]
+    assert store.runs(root) == store.runs(variant) == [run]
+    assert store.recent() == [str(root.resolve())]
+    with store.db() as db:
+        assert db.execute("SELECT root FROM sessions").fetchone()[0] == str(variant)
+
+
+def test_distinct_projects_keep_separate_histories(sample, tmp_path):
+    root, store, snap = sample
+    other = tmp_path / "other" / root.name
+    other.mkdir(parents=True)
+    (other / "project.godot").write_text("[application]\n", encoding="utf8")
+    second = store.scan(other, [], lambda *_: None, lambda: False)
+    assert len(store.recent()) == 2
+    assert store.history(root)[0][0] == snap["snapshot_id"]
+    assert store.history(other)[0][0] == second["snapshot_id"]
+    assert len(store.history(root)) == len(store.history(other)) == 1

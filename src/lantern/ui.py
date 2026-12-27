@@ -1300,6 +1300,7 @@ class Window(QMainWindow):
                 p = p.parent
             if not (p.suffix.lower() == ".pck" and p.is_file()):
                 launch.regular(p / "project.godot")
+            root = service.project(p)
         except (OSError, ValueError):
             self.error(
                 self.t(
@@ -1308,7 +1309,6 @@ class Window(QMainWindow):
                 )
             )
             return
-        root = str(p)
         exclude = self.db.setting("exclude", "").splitlines()
 
         def scanned(raw):
@@ -1671,6 +1671,8 @@ class Window(QMainWindow):
             if msg.exec() != QMessageBox.Yes:
                 return
         data = self.data
+        if self.sessions.topLevelItemCount() and not self.chosen:
+            data = dict(data, runs_unselected=True)
         anonymous = self.anonymous.isChecked()
 
         def done(_):

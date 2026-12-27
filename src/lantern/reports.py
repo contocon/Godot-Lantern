@@ -309,8 +309,18 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
         write(
             f"<p>导入缓存 Cache {d['cache_size']:,} B　·　导出包未测量 / Export size unknown</p>"
         )
+    count = len(d["runs"])
+    if count:
+        loaded = (
+            f"{esc(s['observed'])} ({s['observed'] / max(1, s['count']):.1%})"
+            f"　·　仅尝试 Attempts only {esc(s['attempted'])}　·　失败 Failed {esc(s['failed'])}"
+        )
+    elif d.get("runs_unselected"):
+        loaded = "— 未勾选记录 / No runs selected"
+    else:
+        loaded = "— 暂无运行记录 / No runs yet"
     write(
-        f"<p>确认加载 Loaded {esc(s['observed'])} ({s['observed'] / max(1, s['count']):.1%})　·　仅尝试 Attempts only {esc(s['attempted'])}　·　失败 Failed {esc(s['failed'])}<br>待检查 Review {s['review']:,} B　·　重复理论节省 Potential savings {s['saved']:,} B</p>"
+        f"<p>确认加载 Loaded {loaded}<br>待检查 Review {s['review']:,} B　·　重复理论节省 Potential savings {s['saved']:,} B</p>"
     )
 
     def table(title, headers, rows):
@@ -323,7 +333,6 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
         write("</tbody></table>")
 
     files = d["files"]
-    count = len(d["runs"])
     samples = sum(bool(r.get("sampling")) for r in d["runs"])
     write(
         f"<p>证据范围 / Evidence · 静态扫描 / Scan · 选中记录 / Selected runs {count} "

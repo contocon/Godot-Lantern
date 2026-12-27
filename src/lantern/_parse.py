@@ -49,7 +49,9 @@ TOKEN = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#|//|/\*|;""")
 NAME = re.compile(r'config/name\s*=\s*"([^"]+)"')
 VERSION = re.compile(r'config/features\s*=.*?"(4\.\d+(?:\.\d+)?)"')
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
-LOAD = re.compile(r"\b(?:(?:pre)?load|Load(?:<[^>]*>)?)\s*\(\s*$|\bextends\s+$")
+LOAD = re.compile(
+    r"\b(?P<call>preload|load|Load(?:<[^>]*>)?)\s*\(\s*$|\bextends\s+$"
+)
 URI = re.compile(r'"uri"\s*:\s*"([^"]+)"')
 
 
@@ -301,12 +303,16 @@ class Reader:
                 continue
             if value.startswith("user://"):
                 continue
-            absolute = value.startswith("res://")
-            if not absolute and not (
-                ext in {"gd", "cs"}
-                and LOAD.search(line[max(0, match.start() - 100) : match.start()])
-            ):
-                continue
+            relative = False
+            if not value.startswith("res://"):
+                if ext not in {"gd", "cs"}:
+                    continue
+                call = LOAD.search(line[max(0, match.start() - 100) : match.start()])
+                if not call:
+                    continue
+                # Runtime load() uses res://. GDScript preload and extends
+                # resolve relative to the script that declares them.
+                relative = call["call"] in ("preload", None)
             if (
                 line[match.end() : match.end() + 30].lstrip().startswith(("+", "%"))
                 or any(item in value for item in ("%s", "%d", "{", "}", "*", "?"))
@@ -315,7 +321,7 @@ class Reader:
             ):
                 self.errors.add("Computed or directory path; runtime check needed")
                 continue
-            self.add(value, relative=True)
+            self.add(value, relative=relative)
 
     def result(self):
         if self.ext in {"tscn", "tres"} and not self.header:

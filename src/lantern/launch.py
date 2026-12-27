@@ -15,6 +15,8 @@ from uuid import uuid4
 from .safe_paths import UnsafePath, checked_input, local_path
 
 _CHANGED = "运行目标已变化，请重新确认 / Launch target changed. Review again."
+ASSET_CHANGED = "工程资源已变化或缺失，请重新扫描 / Project asset changed or missing. Rescan."
+_CODE = (".gd", ".gdc", ".cs", ".gdextension", ".dll", ".tscn", ".tres")
 
 
 def regular(path):
@@ -65,6 +67,21 @@ def directory_id(path):
     if not stat.S_ISDIR(info.st_mode) or not info.st_ino:
         raise UnsafePath("无法确认目录归属 / Directory identity unavailable")
     return info.st_dev, info.st_ino
+
+
+def asset_stamp(path):
+    """Check a copied asset for changes without reading its contents again."""
+    info = regular(path).lstat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def check_digest(name, expected, digest):
+    if digest != expected:
+        raise UnsafePath(
+            "工程代码已变化，请重新扫描 / Project code changed. Rescan."
+            if name.lower().endswith(_CODE)
+            else ASSET_CHANGED
+        )
 
 
 def fingerprint(path):
@@ -125,7 +142,7 @@ class Plan:
     host: Path | None
     bound: tuple
     directories: tuple
-    scripts: tuple
+    project_files: tuple
     _used: threading.Lock = field(
         default_factory=threading.Lock, compare=False, repr=False
     )
@@ -151,22 +168,35 @@ class Plan:
         except (OSError, ValueError) as err:
             raise UnsafePath(_CHANGED) from err
 
-    def verify_scripts(self, folder, cancelled):
-        """Check scanned code on the worker, including the staged copy before import."""
-        for name, expected in self.scripts:
+    def verify_project(self, folder, cancelled, *, copied=None, before_import=False):
+        """Check manual inputs or recheck the imported copy just before execution."""
+        for name, expected in self.project_files:
             if cancelled():
                 raise InterruptedError
-            path = local_path(Path(folder) / name, root=folder)
-            digest = hashlib.sha256()
-            with checked_input(path) as stream:
-                while block := stream.read(1024**2):
-                    if cancelled():
-                        raise InterruptedError
-                    digest.update(block)
-            if digest.hexdigest() != expected:
-                raise UnsafePath(
-                    "工程代码已变化，请重新扫描 / Project code changed. Rescan."
-                )
+            code = name.lower().endswith(_CODE)
+            if before_import and not code and name != "project.godot":
+                # The copy loop already verified the source bytes as it wrote them.
+                continue
+            if copied is not None and name == "project.godot":
+                # The staged config was checked before attach and across import.
+                continue
+            try:
+                path = local_path(Path(folder) / name, root=folder)
+                if (
+                    copied is not None
+                    and not code
+                    and asset_stamp(path) == copied[name]
+                ):
+                    continue
+                digest = hashlib.sha256()
+                with checked_input(path) as stream:
+                    while block := stream.read(1024**2):
+                        if cancelled():
+                            raise InterruptedError
+                        digest.update(block)
+            except FileNotFoundError as err:
+                raise UnsafePath(ASSET_CHANGED) from err
+            check_digest(name, expected, digest.hexdigest())
 
     def consume(self, home, root, snapshot, engine, enhanced, automatic):
         if not self._used.acquire(blocking=False):
@@ -243,10 +273,6 @@ def review(home, root, snapshot, engine, *, automatic=False, enhanced=False):
         ()
         if pack
         else tuple(
-            (name, item.get("hash"))
-            for name, item in snapshot["files"].items()
-            if name.lower().endswith(
-                (".gd", ".gdc", ".cs", ".gdextension", ".dll", ".tscn", ".tres")
-            )
+            (name, item.get("hash")) for name, item in snapshot["files"].items()
         ),
     )

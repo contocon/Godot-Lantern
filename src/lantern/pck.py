@@ -31,7 +31,7 @@ _ENTRY = struct.Struct("<QQ16sI")
 _LIMIT = 300_000
 _NAMES = 64 << 20
 _PAYLOAD = 128 << 30
-_SCHEMA = 4
+_SCHEMA = 5
 _UID_PATH = ".godot/uid_cache.bin"
 _MAP = re.compile(r'^\s*path(?:\.[^=\s]+)?\s*=\s*"([^"]+)"')
 _TYPES = {

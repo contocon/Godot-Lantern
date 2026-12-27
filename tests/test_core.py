@@ -195,6 +195,36 @@ def test_incremental_and_diff(project):
     assert not diff(snap, snap)["new_duplicates"]
 
 
+def test_runtime_load_uses_project_root_and_preload_uses_script_directory(tmp_path):
+    put(tmp_path, "project.godot", "[application]\n")
+    put(
+        tmp_path,
+        "sub/test.gd",
+        """extends "base.gd"
+var a = load("direct.tres")
+var b = ResourceLoader.load('explicit.tres')
+const C = preload("pre.tres")
+const D = preload("res://absolute.tres")
+""",
+    )
+    for folder in ("", "sub/"):
+        put(tmp_path, folder + "base.gd", "extends Node")
+        for name in ("direct", "explicit", "pre", "absolute"):
+            put(tmp_path, folder + name + ".tres", '[gd_resource type="Resource"]')
+    expected = [
+        "absolute.tres", "direct.tres", "explicit.tres", "sub/base.gd", "sub/pre.tres"
+    ]
+    first = scan(tmp_path)
+    assert first["files"]["sub/test.gd"]["deps"] == expected
+    old = first["files"]["sub/test.gd"]["_cache"]
+    old["signature"][0] = 4
+    old["paths"] = [["sub/direct.tres", ""]]
+    refreshed = scan(tmp_path, previous=first)
+    assert refreshed["files"]["sub/test.gd"]["deps"] == expected
+    assert refreshed["reused"] == len(first["files"]) - 1
+    assert scan(tmp_path, previous=refreshed)["reused"] == len(first["files"])
+
+
 def test_class_and_uid_conflicts(project):
     old = scan(project)
     put(project, "third.gd", "class_name Character\n")

@@ -352,6 +352,60 @@ def test_failing_compiler_never_launches_game(rehearsal, synthetic_sts, monkeypa
 
 
 @pytest.mark.parametrize("automatic", [True, False])
+@pytest.mark.parametrize("change", ["same-size", "missing", "unused", "config"])
+def test_stale_asset_rejected_before_capture(rehearsal, automatic, change):
+    root, exe = rehearsal
+    unused = root / "idle.wav"
+    unused.write_bytes(b"original")
+    db = service.Store()
+    snap = db.scan(root, [], lambda *_: None, lambda: False)
+    if change == "missing":
+        unused.unlink()
+    elif change == "unused":
+        unused.write_bytes(b"new sound")
+    elif change == "config":
+        (root / "project.godot").write_text("[application]\n")
+    else:
+        icon = root / "a.svg"
+        before = icon.stat()
+        icon.write_bytes(b"<new/>")
+        os.utime(icon, ns=(before.st_atime_ns, before.st_mtime_ns))
+    plan = launch.review(db.home, root, snap, exe, automatic=automatic)
+    with pytest.raises(ValueError, match="Rescan"):
+        db.trace(
+            root, snap, "", exe, "", lambda: False, approval=plan, automatic=automatic
+        )
+    assert not db.runs(root) and not plan.tmp.exists()
+    assert not (db.home / "traces").exists()
+    assert db.get(snap["snapshot_id"]) == snap
+    if change == "same-size":
+        import hashlib
+
+        with pytest.raises(InterruptedError):
+            db.scan(root, [], lambda *_: None, lambda: True)
+        fresh = db.scan(root, [], lambda *_: None, lambda: False)
+        assert fresh["reused"] == 0
+        assert fresh["files"]["a.svg"]["hash"] == hashlib.sha256(b"<new/>").hexdigest()
+        assert db.scan(root, [], lambda *_: None, lambda: False)["reused"] > 0
+
+
+def test_import_changing_a_staged_asset_prevents_play(rehearsal, monkeypatch):
+    root, exe = rehearsal
+    db = service.Store()
+    snap = db.scan(root, [], lambda *_: None, lambda: False)
+    plan = launch.review(db.home, root, snap, exe, automatic=True)
+
+    def change_asset(folder, *args):
+        (folder / "a.svg").write_bytes(b"<changed/>")
+
+    monkeypatch.setattr(play, "import_project", change_asset)
+    with pytest.raises(ValueError, match="Rescan"):
+        db.trace(root, snap, "", exe, "", lambda: False, approval=plan, automatic=True)
+    assert (root / "a.svg").read_text() == "<svg/>"
+    assert not db.runs(root) and not plan.tmp.exists()
+
+
+@pytest.mark.parametrize("automatic", [True, False])
 def test_script_changed_before_launch(rehearsal, automatic):
     root, exe = rehearsal
     script = root / "main.gd"

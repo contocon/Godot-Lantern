@@ -1,14 +1,92 @@
 """Desktop flow checks. Use a fake launcher and real project scan/import."""
 
+import os
 import time
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton
 
-from lantern import service
+from lantern import main, service
 from lantern.ui import Window
+
+
+def test_unavailable_data_can_exit_without_creating_a_new_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    home = tmp_path / "旧 数据"
+    home.mkdir()
+    original = home / "lantern.db"
+    original.write_bytes(b"broken fixture" * 400)
+    monkeypatch.setenv("LANTERN_HOME", str(home))
+
+    def cancel(dialog):
+        labels = "\n".join(item.text() for item in dialog.findChildren(QLabel))
+        assert str(home) in labels and "LANTERN_HOME" in labels
+        assert "备份" in labels and "Back up" in labels
+        default = next(b for b in dialog.findChildren(QPushButton) if b.isDefault())
+        assert "Exit" in default.text()
+        return QDialog.Rejected
+
+    monkeypatch.setattr(QDialog, "exec", cancel)
+    assert main.startup_window() is None
+    assert list(tmp_path.iterdir()) == [home]
+    assert original.read_bytes() == b"broken fixture" * 400
+    app.processEvents()
+
+
+def test_new_recovery_directory_is_tied_to_one_source(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.delenv("LANTERN_HOME", raising=False)
+    target = tmp_path / "data-recovery"
+    window = main._separate_window(tmp_path / "data", str(target))
+    assert window.db.home == target
+    window.close()
+    with pytest.raises(main.UnsafePath):
+        main._separate_window(tmp_path / "other", str(target))
+    assert "LANTERN_HOME" not in os.environ
+    app.processEvents()
+
+
+def test_bad_database_retry_and_reopen_separate_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    home = tmp_path / "坏库"
+    home.mkdir()
+    original = home / "lantern.db"
+    original.write_bytes(b"invalid sqlite database" * 200)
+    unrelated = tmp_path / "other"
+    monkeypatch.setenv("LANTERN_HOME", str(unrelated))
+    service.Store().set_setting("test", "untouched")
+    before = (unrelated / "lantern.db").read_bytes()
+    monkeypatch.setenv("LANTERN_HOME", str(home))
+    recovery = tmp_path / "恢复 目录"
+    recovery.mkdir()
+    choices = iter(["relative", home, home / "inside", unrelated, recovery, recovery])
+
+    def choose(dialog):
+        folder = dialog.findChild(QLineEdit)
+        path = next(choices)
+        if path == "relative":
+            assert folder.text() == str(tmp_path / "坏库-recovery")
+        folder.setText(str(path))
+        return QDialog.Accepted
+
+    monkeypatch.setattr(QDialog, "exec", choose)
+    window = main.startup_window()
+    assert window.db.home == recovery
+    window.db.set_setting("language", "en")
+    window.close()
+    reopened = main.startup_window()
+    assert reopened.db.home == recovery and reopened.en
+    reopened.close()
+    app.processEvents()
+    assert os.environ["LANTERN_HOME"] == str(home)
+    assert not (home / "inside").exists()
+    assert original.read_bytes() == b"invalid sqlite database" * 200
+    assert (unrelated / "lantern.db").read_bytes() == before
 
 
 def settle(w):

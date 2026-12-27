@@ -69,6 +69,22 @@ def test_automatic_without_manual_probe(tmp_path, monkeypatch):
     assert config.read_bytes() == before and not (root / "lantern_probe.gd").exists()
     assert not list(store.home.glob("tmp*/play"))
 
+    # A rescan after editing binds the next launch to the new contents only.
+    (root / "icon.svg").write_text("<svg width='126'/>")
+    (root / "ignore.svg").write_text("excluded")
+    changed = store.scan(root, ["ignore.svg"], lambda *_: None, lambda: False)
+    run = store.trace(
+        root, changed, "updated", exe, None, lambda: False, automatic=True,
+        approval=launch.review(store.home, root, changed, exe, automatic=True),
+    )
+    assert run["fingerprints"]["icon.svg"] == changed["files"]["icon.svg"]["hash"]
+    assert "idle.svg" not in run["fingerprints"]
+    assert run["added"] == 1
+    (root / "icon.svg").write_text("<svg/>")
+    restored = store.scan(root, [], lambda *_: None, lambda: False)
+    assert not service.current_run(restored, run)["seen"]
+    assert service.analyze(restored, store.runs(root))["stats"]["observed"] == 1
+
 
 def test_pack_auto_detection_and_private_copy(tmp_path):
     src = tmp_path / "input"

@@ -32,7 +32,47 @@ def project(root):
     path = safe_paths.local_path(root, missing=True)
     if path.name.lower() == "project.godot":
         path = path.parent
+    if os.name == "nt":
+        # Keep the on-disk spelling for new rows. A removed project still has history.
+        try:
+            resolved = path.resolve(strict=True)
+        except FileNotFoundError:
+            pass
+        else:
+            if os.path.normcase(str(path)) == os.path.normcase(str(resolved)):
+                path = safe_paths.local_path(resolved)
     return str(path)
+
+
+def _same_project(left, right):
+    """Only coalesce old Windows case variants if both identify the same local file."""
+    if left == right:
+        return True
+    if os.name != "nt" or os.path.normcase(left) != os.path.normcase(right):
+        return False
+    try:
+        a = safe_paths.local_path(left)
+        b = safe_paths.local_path(right)
+        return a.samefile(b)
+    except (ValueError, OSError):
+        return False
+
+
+def _history_rows(db, root, *, sessions=False):
+    root = project(root)
+    table, field = ("sessions", "body") if sessions else ("snapshots", "created")
+    names = [root]
+    if os.name == "nt":
+        # Previously stored spellings can differ between scans and runs. Leave
+        # historical rows intact, including their original IDs and timestamps.
+        for (old,) in db.execute(f"SELECT DISTINCT root FROM {table}"):
+            if old and old != root and _same_project(root, old):
+                names.append(old)
+    slots = ",".join("?" for _ in names)
+    return db.execute(
+        f"SELECT id,{field} FROM {table} WHERE root IN ({slots}) ORDER BY id DESC",
+        names,
+    )
 
 
 def launch_args(root, snapshot, engine, path):
@@ -166,6 +206,7 @@ class Store:
             os.environ.get("LANTERN_HOME", base / "data"), missing=True
         )
         self.home.mkdir(parents=True, exist_ok=True)
+        self._rescan_required = set()
         with self.db() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,val TEXT);
@@ -198,19 +239,20 @@ class Store:
 
     def recent(self):
         with self.db() as db:
-            return [
-                r[0]
-                for r in db.execute(
-                    "SELECT root FROM snapshots GROUP BY root ORDER BY max(id) DESC"
-                )
-            ]
+            roots = []
+            groups = defaultdict(list)
+            for (root,) in db.execute(
+                "SELECT root FROM snapshots GROUP BY root ORDER BY max(id) DESC"
+            ):
+                variants = groups[os.path.normcase(root)]
+                if not any(_same_project(root, other) for other in variants):
+                    variants.append(root)
+                    roots.append(root)
+            return roots
 
     def history(self, root):
         with self.db() as db:
-            return db.execute(
-                "SELECT id,created FROM snapshots WHERE root=? ORDER BY id DESC",
-                (project(root),),
-            ).fetchall()
+            return _history_rows(db, root).fetchall()
 
     def get(self, id):
         with self.db() as db:
@@ -225,10 +267,7 @@ class Store:
         with self.db() as db:
             return [
                 _stored_run(body, i)
-                for i, body in db.execute(
-                    "SELECT id,body FROM sessions WHERE root=? ORDER BY id DESC",
-                    (project(root),),
-                )
+                for i, body in _history_rows(db, root, sessions=True)
             ]
 
     def scan(self, root, exclude, progress, cancelled):
@@ -236,7 +275,7 @@ class Store:
 
         root = project(root)
         history = self.history(root)
-        old = self.get(history[0][0]) if history else None
+        old = self.get(history[0][0]) if history and root not in self._rescan_required else None
         if self.home.is_relative_to(root):
             exclude = [*exclude, self.home.relative_to(root).as_posix()]
         target = Path(root)
@@ -263,6 +302,7 @@ class Store:
                 "INSERT INTO snapshots(root,created,body) VALUES (?,?,?)",
                 (root, snapshot["created"], body),
             ).lastrowid
+        self._rescan_required.discard(root)
         return snapshot
 
     def trace(
@@ -313,6 +353,19 @@ class Store:
             else:
                 owner = launch.directory_id(tmp)
                 path = tmp / "capture.log"
+                copied = None
+                try:
+                    if approval.method == "godot":
+                        from .play import copy_project
+
+                        copied = copy_project(approval, cancelled, progress)
+                    elif approval.method == "project":
+                        approval.verify_project(root, cancelled)
+                except safe_paths.UnsafePath:
+                    # A content mismatch can survive an incremental scan if a tool
+                    # preserved both size and mtime. Only a saved scan clears this.
+                    self._rescan_required.add(root)
+                    raise
                 if enhanced:
                     capture, env = prepare(
                         self.home, root, snapshot, previous, cancelled
@@ -333,7 +386,8 @@ class Store:
                         progress,
                         approval,
                     )
-                approval.verify_scripts(target, cancelled)
+                if copied is not None:
+                    approval.verify_project(target, cancelled, copied=copied)
                 if cancelled():
                     raise InterruptedError
                 approval.verify()
