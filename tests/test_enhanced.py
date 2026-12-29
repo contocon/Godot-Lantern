@@ -85,7 +85,7 @@ FMOD Sound System: LOADING BANK res://{location}
 FMOD Sound System: LOADING BANK res://not-in-snapshot.bank
 Loading resource: res://generated/a.tres
 Loading resource: res://generated/a.tres
-""")
+""", encoding="utf-8")
     run = parse_log(log, s)
     assert run["failed"] == run["completed"] == run["seen"] == ["b"]
     assert run["bank_requests"] == [location]
