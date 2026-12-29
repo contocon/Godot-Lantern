@@ -1,9 +1,6 @@
-from pathlib import Path
-
 import pytest
 
-from lantern import launch, play, service
-from lantern.enhanced import profile
+from lantern import launch, service
 
 
 def test_pack_legacy_and_cancel():
@@ -52,12 +49,13 @@ def test_changed_path_and_legacy_history(tmp_path, monkeypatch):
     second = scan()
     data = service.analyze(second, db.runs(root))
     assert not data["files"]["a.svg"]["latest"]
-    assert data["files"]["same.svg"]["latest"]
-    assert data["runs"][0]["seen"] == ["same.svg"]
+    assert not data["files"]["same.svg"]["latest"]
+    assert data["files"]["same.svg"]["history"] == [run["id"]]
+    assert data["runs"][0]["seen"] == []
     assert "added" not in data["runs"][0]
     assert db.runs(root)[0]["seen"] == ["a.svg", "same.svg"]
     assert run["snapshot_id"] != second["snapshot_id"]
-    assert db.trace(root, second, "next", "", log, lambda: False)["added"] == 1
+    assert db.trace(root, second, "next", "", log, lambda: False)["added"] == 2
     with db.db() as conn:
         conn.execute(
             "INSERT INTO sessions(root,body) VALUES (?,?)",
@@ -70,65 +68,30 @@ def test_changed_path_and_legacy_history(tmp_path, monkeypatch):
         )
     legacy = db.runs(root)[0]
     assert legacy["seen"] == ["a.svg"]
-    assert service.analyze(second, [legacy])["stats"]["observed"] == 0
-
-
-def test_replace_save_and_rollback(tmp_path, monkeypatch):
-    home = tmp_path / "app"
-    root = "fixture"
-    folder = profile(home, root)
-    folder.mkdir(parents=True)
-    state = folder / "local-save"
-
-    def save(num):
-        session = tmp_path / str(num)
-        g = session / "play" / "SAVE"
-        g.mkdir(parents=True)
-        (g / f"{num}.save").write_text(str(num))
-        play.keep_state(home, root, session)
-
-    save(1)
-    save(2)
-    assert [p.name for p in state.iterdir()] == ["2.save"]
-    rename = Path.rename
-
-    def fail(self, target):
-        if target == state and self.name == "SAVE":
-            raise PermissionError("locked")
-        return rename(self, target)
-
-    monkeypatch.setattr(Path, "rename", fail)
-    with pytest.raises(PermissionError):
-        save(3)
-    assert (state / "2.save").read_text() == "2"
+    historical = service.analyze(second, [legacy])
+    assert historical["stats"]["observed"] == 0
+    assert historical["files"]["a.svg"]["history"] == [legacy["id"]]
+    service.export(historical, tmp_path / "legacy.html")
+    assert "仅有历史记录，请复测" in (tmp_path / "legacy.html").read_text(encoding="utf8")
 
 
 @pytest.mark.parametrize("code,stop", [(2, False), (0, True), (0, False)])
-def test_abort_preserves_state(tmp_path, monkeypatch, code, stop, synthetic_sts):
+def test_pack_interruption_preserves_inputs(tmp_path, monkeypatch, code, stop, synthetic_pack):
     monkeypatch.setenv("LANTERN_HOME", str(tmp_path / "home"))
-    root = synthetic_sts
+    root = synthetic_pack
     db = service.Store()
     snap = db.scan(root, [], lambda *_: None, lambda: False)
-    reviewed = launch.review(
-        db.home, root, snap, root.with_suffix(".exe"), automatic=True
-    )
-
-    def staged(*args):
-        assert args[-1] is reviewed
-        reviewed.target.parent.mkdir()
-        reviewed.target.write_bytes(root.read_bytes())
-        reviewed.executable.write_bytes(reviewed.engine.read_bytes())
-        return str(reviewed.target), str(reviewed.executable), "sts2"
-
-    monkeypatch.setattr(service, "stage", staged)
-    monkeypatch.setattr(
-        service, "keep_state", lambda *a: pytest.fail("unexpected save")
-    )
+    reviewed = launch.review(db.home, root, snap, root.with_suffix(".exe"))
+    sentinel = root.parent / "test-data"
+    sentinel.write_bytes(b"unchanged")
+    original = {p: p.read_bytes() for p in root.parent.iterdir()}
 
     class Fake:
         started = False
 
-        def __init__(self, *args, **kw):
+        def __init__(self, args, **kw):
+            assert args[0] == str(reviewed.engine) and kw["cwd"] == root.parent
+            assert not kw["shell"] and "LANTERN_TRACE_DIR" not in kw["env"]
             Fake.started = True
             self.running = stop
             self._lantern_forced = not stop and code == 0
@@ -156,10 +119,10 @@ def test_abort_preserves_state(tmp_path, monkeypatch, code, stop, synthetic_sts)
         str(reviewed.engine),
         "",
         lambda: Fake.started and stop,
-        automatic=True,
         approval=reviewed,
     )
-    assert Fake.started
+    assert Fake.started and not reviewed.tmp.exists()
+    assert original == {p: p.read_bytes() for p in root.parent.iterdir()}
     assert any("Interrupted" in warning for warning in run["warnings"])
 
 
@@ -185,3 +148,85 @@ def test_unrecognized_database_is_preserved(tmp_path, monkeypatch, schema):
         service.Store()
     assert path.read_bytes() == before
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("edited", ["main.gd", "main.tscn", "project.godot", "icon.svg.import"])
+def test_version_binding_across_rescans(tmp_path, monkeypatch, edited):
+    monkeypatch.setenv("LANTERN_HOME", str(tmp_path / "history"))
+    db = service.Store()
+    root = tmp_path / "sample"
+    root.mkdir()
+    for key, text in {
+        "project.godot": "[application]\n",
+        "main.gd": 'extends Node\nfunc _ready(): load("res://icon.svg")\n',
+        "main.tscn": "[gd_scene format=3]\n",
+        "icon.svg": "<svg/>",
+        "icon.svg.import": "[remap]\n",
+    }.items():
+        (root / key).write_text(text)
+    log = tmp_path / "one.log"
+    log.write_text("Completed load for: 'res://icon.svg'\n")
+    scan = lambda: db.scan(root, [], lambda *_: None, lambda: False)
+    first = scan()
+    r = db.trace(root, first, "one", "", log, lambda: False)
+    r.update(
+        resident=["icon.svg"], cached=["icon.svg"], completed=["icon.svg"],
+        attempts=["icon.svg"], failed=["icon.svg"], bank_requests=["icon.svg"],
+        first_frame={"icon.svg": 12}, sampling={"frames": 22}, unmatched=["elsewhere"],
+    )
+    target = root / edited
+    original = target.read_bytes()
+    target.touch()
+    assert service.current_run(scan(), r)["first_frame"] == {"icon.svg": 12}
+    target.write_bytes(original.split(b"func")[0] + b"\n")
+    second = scan()
+    data = service.analyze(second, [r])
+    row = data["files"]["icon.svg"]
+    assert row["history"] == [r["id"]] and "history" in row["tags"]
+    assert all(not row[k] for k in ("runs", "failed", "attempts", "cached", "resident", "latest"))
+    view = data["runs"][0]
+    assert view["historical"] and not view["valid"] and not view["first_frame"]
+    assert not view["unmatched"] and not view["completed"] and not view["bank_requests"]
+    assert "sampling" not in view and "added" not in view
+    assert data["stats"]["observed"] == data["stats"]["failed"] == 0
+    assert service.current_run(second, view) == view
+    assert r["first_frame"] == {"icon.svg": 12}
+    target.write_bytes(original)
+    assert service.current_run(scan(), r)["seen"] == ["icon.svg"]
+
+
+@pytest.mark.parametrize("side", [None, "script.gd.uid", "a.svg.import"])
+def test_legacy_run_uses_associated_snapshot(tmp_path, monkeypatch, side):
+    monkeypatch.setenv("LANTERN_HOME", str(tmp_path / "history"))
+    root = tmp_path / "sample"
+    root.mkdir()
+    (root / "project.godot").write_text("[application]\n")
+    code = root / "script.gd"
+    code.write_text('func test(): load("res://a.svg")')
+    (root / "a.svg").write_text("<svg/>")
+    if side:
+        (root / side).write_text("uid://abc" if side.endswith(".uid") else "[remap]")
+    db = service.Store()
+    first = db.scan(root, [], lambda *_: None, lambda: False)
+    log = tmp_path / "one.log"
+    log.write_text("Completed load for: 'res://a.svg'\n")
+    r = db.trace(root, first, "one", "", log, lambda: False)
+    r.pop("revision")
+    first.pop("_cache")
+    for row in first["files"].values():
+        row["_cache"].pop("sides", None)
+    with db.db() as conn:
+        conn.execute("UPDATE sessions SET body=?", (service.pack(r),))
+        conn.execute("UPDATE snapshots SET body=?", (service.pack(first),))
+    db = service.Store()
+    same = db.scan(root, [], lambda *_: None, lambda: False)
+    assert service.analyze(same, db.runs(root))["stats"]["observed"] == 1
+    if side:
+        (root / side).rename(tmp_path / "removed")
+        changed = db.scan(root, [], lambda *_: None, lambda: False)
+        assert service.analyze(changed, db.runs(root))["stats"]["observed"] == 0
+    code.write_text("func test(): pass")
+    edited = db.scan(root, [], lambda *_: None, lambda: False)
+    assert service.analyze(edited, db.runs(root))["files"]["a.svg"]["history"] == [r["id"]]
+    with db.db() as conn:
+        assert "revision" not in service.unpack(conn.execute("SELECT body FROM sessions").fetchone()[0])

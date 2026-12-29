@@ -266,23 +266,66 @@ def test_play_and_review(screen, tmp_path, monkeypatch):
     assert "dynamic paths" in w.review_reason({"review_reason": "unobserved"})
 
 
-def test_play_cancel_and_unknown(screen, monkeypatch, synthetic_sts):
+def test_pack_runtime_button_never_stages_a_copy(screen, monkeypatch, synthetic_pack):
     w = screen
-    w.open_project(synthetic_sts)
+    w.open_project(synthetic_pack)
     settle(w)
-    assert service.auto_kind(w.root) == "sts2"
-    prompts = []
-
-    def cancel(dialog):
-        prompts.append(" ".join(x.text() for x in dialog.findChildren(QLabel)))
-        return QDialog.Rejected
-
-    monkeypatch.setattr(QDialog, "exec", cancel)
+    assert w.packed and not service.auto_kind(w.root)
+    assert w.playbtn.text() == "运行追踪"
+    monkeypatch.setattr(w, "play_prompt", lambda *_: pytest.fail("automatic launch"))
     w.playbtn.click()
-    assert "LanternProbe" in prompts[0]
-    assert not w.job and not w.db.runs(w.root)
-    monkeypatch.setattr(service, "auto_kind", lambda root: "")
-    monkeypatch.setattr(w, "details", lambda title, text: prompts.append(text))
-    w.playbtn.click()
-    assert "导入已有日志" in prompts[-1]
-    assert not w.job and not w.db.runs(w.root)
+    assert w.stack.currentIndex() == 3
+    assert "导入已有日志" in w.runtime_hint.text()
+    assert "PCK" in w.runinfo.toPlainText() and "试玩并分析" not in w.runinfo.toPlainText()
+    with w.db.db() as db:
+        history = {
+            "automatic": True, "method": "legacy", "name": "previous",
+            "seen": [], "valid": False, "warnings": [], "start": "a", "end": "b",
+        }
+        db.execute(
+            "INSERT INTO sessions(root,body) VALUES (?,?)",
+            (w.root, service.pack(history)),
+        )
+    w.update_pages()
+    assert "previous" in w.runinfo.toPlainText() and "试玩并分析" not in w.runinfo.toPlainText()
+    w.enhanced.setChecked(True)
+    assert "导出前" in w.runtime_hint.text()
+    w.language()
+    assert w.playbtn.text() == "Runtime"
+    assert not w.job and len(w.db.runs(w.root)) == 1
+    w.open_project(Path(__file__).resolve().parents[1] / "examples/beacon")
+    settle(w)
+    assert w.playbtn.text() == "Play && analyze"
+    assert "Play & analyze" in w.runtime_hint.text()
+
+
+def test_version_and_candidate_details(screen, tmp_path, monkeypatch):
+    w = screen
+    details = []
+    monkeypatch.setattr(w, "details", lambda title, text: details.append(text))
+    script = Path(w.root) / "game.gd"
+    script.write_text('const N = ["observed", "review"]\nfunc test(i):\n'
+                      '    load("res://" + N[i] + ".svg")\n')
+    w.scanbtn.click()
+    settle(w)
+    w.inspect("review.svg")
+    assert "潜在动态引用" in details[-1] and "game.gd:3" in details[-1]
+    assert "已确认加载" not in details[-1]
+    log = tmp_path / "one.log"
+    log.write_text("Completed load for: 'res://observed.svg'\n")
+    w.db.trace(w.root, w.raw, "first", "", log, lambda: False)
+    w.scanbtn.click()
+    settle(w)
+    assert w.data["stats"]["observed"] == 1
+    script.write_text("func test(i): pass\n")
+    w.scanbtn.click()
+    settle(w)
+    assert "复测" in w.runinfo.toPlainText() and w.metrics[1][0].text() == "—"
+    assert w.sessions.topLevelItem(0).text(1) == "—"
+    w.inspect("observed.svg")
+    assert "历史曾加载" in details[-1] and "复测" in details[-1]
+    assert "已确认加载" not in details[-1]
+    w.language()
+    w.inspect("observed.svg")
+    assert "Historical load" in details[-1] and "Retest" in details[-1]
+    assert not w.failures

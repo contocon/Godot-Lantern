@@ -1,6 +1,6 @@
 # Security
 
-The current main branch and the latest 0.4.2 Beta line are in scope. Include the exact commit, Windows/Python/Godot versions and distribution type. Reproduce with Beacon or synthetic inputs. Remove account details, machine paths, tokens, email addresses, game assets, save data, and private logs. Provide minimal steps and observed effects.
+The current main branch and the latest 0.5.0 Beta line are in scope. Include the exact commit, Windows/Python/Godot versions and distribution type. Reproduce with Beacon or synthetic inputs. Remove account details, machine paths, tokens, email addresses, game assets, save data, and private logs. Provide minimal steps and observed effects.
 
 Check [Security](https://github.com/contocon/Godot-Lantern/security) for GitHub's **Report a vulnerability** button. When available use that private form. If absent, ask the maintainer for a private channel using a neutral request with no technical details. Wait for that channel before sending details. Keep vulnerabilities out of public issues and PRs.
 

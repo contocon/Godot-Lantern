@@ -8,7 +8,7 @@ Windows 10/11 x64。运行安装包，阅读条款，选择可写空目录。更
 
 1. 从审核过的 Git 提交构建。核对 Git for Windows、Python.org CPython 3.13 x64 和 PowerShell 7 的来源，使用常规 Program Files 安装位置。当前运行库基线为 [CPython 3.13.17 x64](https://www.nuget.org/packages/python/3.13.17)，详见[工具校验记录](docs/dependencies.md)。更换补丁版本、依赖或编译器涉及新二进制时，先审查来源、签名、对应源码与许可，独立更新固定清单。发行轮次禁止自动重算清单。
 2. 在项目根目录创建 .release-tools。将核验过的 [Inno Setup 7.1.1 x64](https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1) 编译环境放入 Inno 子目录，包含 ISCC.exe、简体中文语言和相应运行文件。将同版 Qt-6.12.1-source-archives.zip 放在 .release-tools 根目录。可选的 wheels 子目录只放 [16 个已核验文件](requirements/windows-py313.lock)。编译器和 Qt 源码摘要见 installer/inno.sha256 与 scripts/package_release.py。
-3. 执行 [README 的构建命令](README.zh-CN.md)。发行入口需要已审查的完整提交号，拒绝脏树、跳过安装和指定游戏。每次从 Git 导出源文件，用全新环境验证依赖并运行完整测试。从源码构建，不复用开发版、PR 产物或缓存。源码允许清单为 installer/release-files.txt，新增路径按 UTF-8 字典序人工审核。Windows 运行库逐项对照 installer/runtime.sha256，基础库另核对目录、CRC 和成品摘要。可选适配器由用户在自己的可信测试副本上本地构建。
+3. 执行 [README 的构建命令](README.zh-CN.md)。发行入口需要已审查的完整提交号，拒绝脏树和跳过安装。每次从 Git 导出源文件，用全新环境验证依赖并运行完整测试。从源码构建，不复用开发版、PR 产物或缓存。源码允许清单为 installer/release-files.txt，新增路径按 UTF-8 字典序人工审核。Windows 运行库逐项对照 installer/runtime.sha256，基础库另核对目录、CRC 和成品摘要。探针目录仅分发 probes/lantern_probe.gd 与 probes/README.md。
 4. 开发者界面需要 .NET Framework 4.8 和项目 .venv。在已准备依赖的开发目录执行下列命令，核对当前提交后记录审核结果。每次新提交需要重新审查。启动工具后点「一键打包」。工具只读取 .venv 中的启动解释器，仍会建立新发行环境。
 
 ~~~powershell

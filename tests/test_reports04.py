@@ -36,7 +36,7 @@ def test_review_summary(tmp_path, monkeypatch):
     for ext in ["csv", "json", "html"]:
         export(d, tmp_path / f"out.{ext}")
     html = (tmp_path / "out.html").read_text(encoding="utf8")
-    assert "0.4.2 Beta" in html and "工程副本" in html and "Selected runs 2" in html
+    assert "0.5.0 Beta" in html and "工程副本" in html and "Selected runs 2" in html
     assert "&lt;test&gt;" in html and "<test>" not in html
     assert "New vs. prior history" in html
     summary = html.split("Review by size")[1].split("</table>")[0]
@@ -77,3 +77,39 @@ def test_no_runs_vs_zero(tmp_path, monkeypatch):
     html = (tmp_path / "attempt.html").read_text(encoding="utf8")
     assert "Loaded 0 (0.0%)" in html and "Attempts only 1" in html
     assert "Selected runs 1" in html and "No runs" not in html
+
+
+def test_report_distinguishes_inference_history_and_current(tmp_path, monkeypatch):
+    monkeypatch.setenv("LANTERN_HOME", str(tmp_path / "history"))
+    root = tmp_path / "game"
+    root.mkdir()
+    (root / "project.godot").write_text("[application]\n")
+    (root / "a.svg").write_text("<svg/>")
+    script = root / "main.gd"
+    script.write_text("extends Node\n")
+    db = Store()
+    first = db.scan(root, [], lambda *_: None, lambda: False)
+    log = tmp_path / "one.log"
+    log.write_text("Completed load for: 'res://a.svg'\n")
+    db.trace(root, first, "private", "", log, lambda: False)
+    script.write_text('const N = ["a"]\nfunc fetch(i): return load("res://" + N[i] + ".svg")\n')
+    second = db.scan(root, [], lambda *_: None, lambda: False)
+    data = analyze(second, db.runs(root))
+    for ext in ["html", "csv", "json"]:
+        export(data, tmp_path / ("report." + ext), anonymous=True)
+    html = (tmp_path / "report.html").read_text(encoding="utf8")
+    assert "仅有历史记录，请复测" in html and "main.gd:2" in html and "历史 #1" in html
+    with (tmp_path / "report.csv").open(encoding="utf-8-sig", newline="") as stream:
+        item = next(r for r in csv.DictReader(stream) if r["path"] == "a.svg")
+    assert item["potential_sources"] == "main.gd:2"
+    assert item["historical_runs"] == "1" and item["runs"] == ""
+    text = (tmp_path / "report.json").read_text(encoding="utf8")
+    item = json.loads(text)["files"]["a.svg"]
+    assert item["potential"] == [["main.gd", 2]] and item["history"] == [1]
+    assert "loaded" not in item["tags"] and not item["runs"]
+    assert all(word not in text for word in ("private", "fingerprints", "_cache", '"revision"'))
+    db.trace(root, second, "again", "", log, lambda: False)
+    updated = analyze(second, db.runs(root))
+    item = updated["files"]["a.svg"]
+    assert item["history"] == [1] and item["runs"] == [2]
+    assert updated["stats"]["observed"] == updated["runs"][0]["added"] == 1

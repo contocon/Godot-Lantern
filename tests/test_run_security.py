@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
 )
 
 from lantern import launch, main, play, service, ui
-from lantern.enhanced import profile
 
 
 @pytest.fixture
@@ -77,7 +76,7 @@ def settle(w):
 
 
 def test_static_cli_drop_history_and_import(
-    viewer, rehearsal, synthetic_sts, tmp_path, monkeypatch
+    viewer, rehearsal, synthetic_pack, tmp_path, monkeypatch
 ):
     root, exe = rehearsal
     w = viewer
@@ -86,7 +85,7 @@ def test_static_cli_drop_history_and_import(
     log.write_text("Completed load for: 'res://a.svg'\n")
     tsv.write_text("1\tres://a.svg\n1\t#\t2\t0\n")
     originals = {
-        p: p.read_bytes() for p in [log, tsv, exe, *root.iterdir(), synthetic_sts]
+        p: p.read_bytes() for p in [log, tsv, exe, *root.iterdir(), synthetic_pack]
     }
     app = QApplication.instance()
     with monkeypatch.context() as patch:
@@ -109,7 +108,7 @@ def test_static_cli_drop_history_and_import(
             self.accepted = True
 
     drop = Drop()
-    drop.data.setUrls([QUrl.fromLocalFile(str(synthetic_sts))])
+    drop.data.setUrls([QUrl.fromLocalFile(str(synthetic_pack))])
     w.dropEvent(drop)
     settle(w)
     assert drop.accepted and w.packed
@@ -134,12 +133,12 @@ def test_static_cli_drop_history_and_import(
     assert not (w.db.home / "profiles").exists()
 
 
-def test_cancel_close_and_keyboard(viewer, rehearsal, synthetic_sts, monkeypatch):
+def test_cancel_close_and_keyboard(viewer, rehearsal, synthetic_pack, monkeypatch):
     w = viewer
     monkeypatch.setattr(
         QFileDialog,
         "getOpenFileName",
-        lambda *_: (str(synthetic_sts.with_suffix(".exe")), ""),
+        lambda *_: (str(synthetic_pack.with_suffix(".exe")), ""),
     )
     observed = []
 
@@ -157,22 +156,28 @@ def test_cancel_close_and_keyboard(viewer, rehearsal, synthetic_sts, monkeypatch
         else:
             dialog.close()
 
-    for source in (rehearsal[0], synthetic_sts):
+    for source in (rehearsal[0], synthetic_pack):
         w.open_project(source)
         settle(w)
+        w.enhanced.setChecked(False)
         for btn, enhanced in (
             (w.playbtn, False),
             (w.testbtn, False),
             (w.testbtn, True),
         ):
+            if source == synthetic_pack and btn is w.playbtn:
+                btn.click()
+                assert w.stack.currentIndex() == 3
+                assert "EXE" in w.runtime_hint.text() and not w.job
+                continue
             w.enhanced.setChecked(enhanced)
             QTimer.singleShot(0, reject)
             btn.click()
             settle(w)
             assert not w.failures and not w.db.runs(source)
         w.language()
-    assert [s for s, _ in observed] == ["取消"] * 3 + ["Cancel"] * 3
-    assert "dotnet.exe" in observed[3][1] and "SlayTheSpire2.exe" in observed[3][1]
+    assert [s for s, _ in observed] == ["取消"] * 3 + ["Cancel"] * 2
+    assert all(str(synthetic_pack.with_suffix(".exe")) in text for _, text in observed[3:])
     assert "Godot.exe" in observed[0][1] and "play" in observed[0][1]
     assert not (w.db.home / "profiles").exists()
 
@@ -200,24 +205,21 @@ def test_replaced_after_ui_acceptance(viewer, rehearsal, monkeypatch):
 
 @pytest.mark.parametrize(
     "mode",
-    ["project", "manual-probe", "godot", "pck", "adapter", "compiler", "metadata"],
+    ["project", "manual-probe", "godot", "pck", "pck-exe"],
 )
-def test_bound_to_target_and_mode(rehearsal, synthetic_sts, mode):
+def test_bound_to_target_and_mode(rehearsal, synthetic_pack, mode):
     root, exe = rehearsal
-    if mode in ("pck", "adapter", "compiler", "metadata"):
-        root, exe = synthetic_sts, synthetic_sts.with_suffix(".exe")
+    if mode in ("pck", "pck-exe"):
+        root, exe = synthetic_pack, synthetic_pack.with_suffix(".exe")
     db = service.Store()
     snap = db.scan(root, [], lambda *_: None, lambda: False)
     options = {
-        "automatic": mode in ("godot", "adapter", "compiler", "metadata"),
+        "automatic": mode == "godot",
         "enhanced": mode == "manual-probe",
     }
     plan = launch.review(db.home, root, snap, exe, **options)
     target = {
         "pck": root,
-        "adapter": exe,
-        "compiler": plan.host,
-        "metadata": root.parent / "release_info.json",
         "godot": root / "project.godot",
     }.get(mode, exe)
     # Same length and timestamp, different bytes.
@@ -257,98 +259,35 @@ def test_workspace_replacement_is_preserved(rehearsal):
     assert sentinel.read_text() == "preserve"
 
 
-def test_copy_and_save_failures_preserve_both_generations(
-    rehearsal, synthetic_sts, monkeypatch
-):
-    root = synthetic_sts
+def test_copy_failure_keeps_source_and_starts_nothing(rehearsal, monkeypatch):
+    root, exe = rehearsal
+    before = {p: p.read_bytes() for p in root.iterdir()}
     db = service.Store()
     snap = db.scan(root, [], lambda *_: None, lambda: False)
-    state = profile(db.home, root) / "local-save"
-    backup = state.with_name("local-save.previous")
-    for index, folder in enumerate([state, backup, root.parent / "SAVE"]):
-        folder.mkdir(parents=True)
-        (folder / "sentinel").write_text(str(index))
-    plan = launch.review(db.home, root, snap, root.with_suffix(".exe"), automatic=True)
-    with monkeypatch.context() as patch:
+    plan = launch.review(db.home, root, snap, exe, automatic=True)
 
-        def fail_copy(*args):
-            raise OSError("copy failure")
+    def fail_copy(*args, **kwargs):
+        raise OSError("copy failure")
 
-        patch.setattr(play, "_write_copy", fail_copy)
-        with pytest.raises(OSError, match="copy failure"):
-            db.trace(
-                root,
-                snap,
-                "",
-                plan.engine,
-                "",
-                lambda: False,
-                automatic=True,
-                approval=plan,
-            )
-    assert not plan.tmp.exists()
-    generated = plan.tmp / "play/SAVE"
-    generated.mkdir(parents=True)
-    (generated / "sentinel").write_text("new")
-    rename = Path.rename
-
-    def fail_commit(folder, target):
-        if folder == generated:
-            raise PermissionError("save blocked")
-        return rename(folder, target)
-
-    monkeypatch.setattr(Path, "rename", fail_commit)
-    with pytest.raises(PermissionError):
-        play.keep_state(db.home, root, plan.tmp)
-    for index, folder in enumerate([state, backup, root.parent / "SAVE"]):
-        assert (folder / "sentinel").read_text() == str(index)
+    monkeypatch.setattr(play, "_write_copy", fail_copy)
+    with pytest.raises(OSError, match="copy failure"):
+        db.trace(root, snap, "", exe, "", lambda: False, automatic=True, approval=plan)
+    assert not plan.tmp.exists() and not db.runs(root)
+    assert not (db.home / "profiles").exists()
+    assert before == {p: p.read_bytes() for p in root.iterdir()}
 
 
-def test_failing_compiler_never_launches_game(rehearsal, synthetic_sts, monkeypatch):
+@pytest.mark.parametrize("enhanced", [False, True])
+def test_pack_refuses_automatic_reuse(rehearsal, synthetic_pack, enhanced):
+    root = synthetic_pack
+    exe = root.with_suffix(".exe")
     db = service.Store()
-    snap = db.scan(synthetic_sts, [], lambda *_: None, lambda: False)
-    plan = launch.review(
-        db.home, synthetic_sts, snap, synthetic_sts.with_suffix(".exe"), automatic=True
-    )
-    events = []
-
-    class Failed:
-        returncode = 1
-
-        def __init__(self, args, **kwargs):
-            events.append(args)
-            assert (
-                not kwargs["shell"]
-                and kwargs["env"]["DOTNET_CLI_TELEMETRY_OPTOUT"] == "1"
-            )
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def poll(self):
-            return 1
-
-        def wait(self, timeout=None):
-            return 1
-
-    monkeypatch.setattr(subprocess, "Popen", Failed)
-    with pytest.raises(RuntimeError, match="build failed"):
-        db.trace(
-            synthetic_sts,
-            snap,
-            "",
-            plan.engine,
-            "",
-            lambda: False,
-            approval=plan,
-            automatic=True,
-        )
-    assert len(events) == 1 and events[0][:2] == [str(plan.host), "build"]
-    assert not plan.tmp.exists() and not db.runs(synthetic_sts)
-    assert not (profile(db.home, synthetic_sts) / "local-save").exists()
+    snap = db.scan(root, [], lambda *_: None, lambda: False)
+    plan = launch.review(db.home, root, snap, exe, enhanced=enhanced)
+    with pytest.raises(ValueError, match="changed"):
+        db.trace(root, snap, "", exe, "", lambda: False, approval=plan, automatic=True)
+    assert not plan.tmp.exists() and not db.runs(root)
+    assert not (db.home / "profiles").exists()
 
 
 @pytest.mark.parametrize("automatic", [True, False])
@@ -496,3 +435,72 @@ def test_missing_configured_engine_stays_static(viewer, rehearsal, monkeypatch, 
     assert ("Save settings" if w.en else "保存设置") in w.failures[0]
     assert str(exe) not in w.failures[0] and w.db.setting("engine") == str(exe)
     assert not w.db.runs(root)
+
+
+def test_modified_pack_before_review_needs_rescan(rehearsal, synthetic_pack):
+    pack = synthetic_pack
+    exe = pack.with_suffix(".exe")
+    db = service.Store()
+    snapshot = db.scan(pack, [], lambda *_: None, lambda: False)
+    original = db.get(snapshot["snapshot_id"])
+    launch.review(db.home, pack, original, exe)
+    legacy = {k: v for k, v in original.items() if k != "_cache"}
+    with pytest.raises(ValueError, match="Rescan"):
+        launch.review(db.home, pack, legacy, exe)
+
+    before = pack.stat()
+    pack.write_bytes(pack.read_bytes().replace(b"fixture", b"changed"))
+    os.utime(pack, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+    assert pack.stat().st_size == before.st_size
+    with pytest.raises(ValueError, match="Rescan"):
+        launch.review(db.home, pack, original, exe)
+    assert not db.runs(pack)
+    fresh = db.scan(pack, [], lambda *_: None, lambda: False)
+    assert fresh["files"]["test.png"]["hash"] != original["files"]["test.png"]["hash"]
+    launch.review(db.home, pack, fresh, exe)
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("suffix", [".import", ".uid"])
+@pytest.mark.parametrize("change", ["add", "remove", "replace"])
+def test_sidecar_changes_stop_before_capture(rehearsal, automatic, suffix, change):
+    root, exe = rehearsal
+    db = service.Store()
+    side = root / ("a.svg" + suffix)
+    if change != "add":
+        side.write_bytes(b"uid://abcd\n")
+    snap = db.scan(root, [], lambda *_: None, lambda: False)
+    plan = launch.review(db.home, root, snap, exe, automatic=automatic)
+    if change == "remove":
+        side.unlink()
+    else:
+        side.write_bytes(b"uid://efgh\n")
+    with pytest.raises(ValueError, match="Rescan"):
+        db.trace(root, snap, "", exe, "", lambda: False, approval=plan, automatic=automatic)
+    assert not db.runs(root) and not plan.tmp.exists()
+    assert not (db.home / "traces").exists()
+    fresh = db.scan(root, [], lambda *_: None, lambda: False)
+    launch.review(db.home, root, fresh, exe).verify_project(root, lambda: False)
+
+
+def test_sidecar_scope_and_import_boundary(rehearsal):
+    from lantern import play
+
+    root, exe = rehearsal
+    db = service.Store()
+    (root / "a.svg.import").write_bytes(b"before")
+    (root / "a.svg.uid").write_bytes(b"uid://abcd\n")
+    snap = db.scan(root, ["*.import"], lambda *_: None, lambda: False)
+    (root / "a.svg.import").write_bytes(b"ignored")
+    (root / "orphan.svg.uid").write_bytes(b"orphan")
+    persisted = db.get(snap["snapshot_id"])
+    launch.review(db.home, root, persisted, exe).verify_project(root, lambda: False)
+    plan = launch.review(db.home, root, persisted, exe, automatic=True)
+    with launch.workspace(db.home, plan):
+        copied = play.copy_project(plan, lambda: False, lambda *_: None)
+        plan.verify_project(plan.target, lambda: False, before_import=True)
+        (plan.target / "a.svg.uid").write_bytes(b"uid://updated")
+        plan.verify_project(plan.target, lambda: False, copied=copied)
+    persisted["files"]["a.svg"]["_cache"].pop("sides")
+    with pytest.raises(ValueError, match="Rescan"):
+        launch.review(db.home, root, persisted, exe)

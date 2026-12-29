@@ -115,6 +115,9 @@ def import_project(folder: Path, engine: str, env: dict, log: Path, cancelled):
         if not child.get(name) or child[name] == os.environ.get(name):
             raise ValueError("请使用独立测试环境 / Isolated profile required")
     exe = program(engine)
+    editor_log = local_path(log.with_name("editor.log"), missing=True)
+    if editor_log.exists():
+        raise ValueError("Editor log already exists")
     args = [
         str(exe),
         "--headless",
@@ -122,6 +125,8 @@ def import_project(folder: Path, engine: str, env: dict, log: Path, cancelled):
         "Dummy",
         "--path",
         str(folder.absolute()),
+        "--log-file",
+        str(editor_log),
         "--import",
     ]
     with (
@@ -155,3 +160,10 @@ def import_project(folder: Path, engine: str, env: dict, log: Path, cancelled):
                 proc.wait()
     if proc.returncode or getattr(proc, "_lantern_forced", False):
         raise RuntimeError(f"工程导入失败 / Import failed ({proc.returncode})")
+    # The GUI executable need not forward stdout to its parent on Windows.
+    try:
+        with checked_input(editor_log) as output:
+            header = output.readline(256)
+    except FileNotFoundError:
+        return False
+    return header.startswith(b"Godot Engine v4.5.")

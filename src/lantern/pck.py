@@ -457,6 +457,7 @@ def scan(
         "format": "pck",
         "pack_version": version,
         "package_size": signature[0],
+        "_cache": {"package_signature": signature},
         "index_count": count,
         "entry_known": known,
         "external_refs": external,

@@ -1,5 +1,12 @@
 # Changes
 
+## [0.5.0 Beta](https://github.com/contocon/Godot-Lantern/releases/tag/v0.5.0-beta-mitnc) · 2026-12-29
+
+- Runtime results now follow the scanned project revision. Edit a script or scene, then rescan to see earlier loads in history. Unchanged rescans retain matching evidence.
+- Double-click a potential dynamic reference to see the GDScript file and line. Simple constant arrays can suggest candidate paths. Only observed loads contribute to the runtime count.
+- Automatic tracing on Godot 4.5 captures supported short-lived synchronous loads and the active scene in the play copy. Standalone PCK files support log import and explicit launch. The game-specific launcher, build steps and save handling have been removed.
+- Back up data before upgrading. Setup retires the previous version's unmodified, bundled game-specific probe files. If setup asks for a new folder, keep the old installation and use an empty directory.
+
 ## [0.4.2 Beta](https://github.com/contocon/Godot-Lantern/releases/tag/v0.4.2-beta-mitnc) · 2026-12-27
 
 - Windows setup and portable builds now ask for explicit agreement to the Windows additional conditions on first launch. Acceptance is shared across builds for the same local user and terms. If it cannot be saved, it applies to that session only.

@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from lantern import autoload, children, enhanced, launch, play
+from lantern import autoload, children, enhanced
 
 
-def test_environment_allowlist(tmp_path, monkeypatch, synthetic_sts):
+def test_environment_allowlist(tmp_path, monkeypatch):
     markers = (
         "DUMMY_API_KEY",
         "GITHUB_TOKEN",
@@ -44,24 +44,9 @@ def test_environment_allowlist(tmp_path, monkeypatch, synthetic_sts):
         def __init__(self, args, **kwargs):
             supplied = kwargs["env"]
             assert not (set(markers) | {"UNEXPECTED"}).intersection(supplied)
-            if "build" in args:
-                assert Path(supplied["APPDATA"]) == plan.tmp / "compiler"
-                assert Path(kwargs["cwd"]) == plan.tmp / "compiler/src"
-                assert supplied["LanternGameData"] == str(
-                    plan.target.parent / play.DATA
-                )
-                assert args[0] == str(plan.host) and not kwargs["shell"]
-                out = (
-                    Path(args[args.index("--artifacts-path") + 1])
-                    / "bin/LanternProbe/release"
-                )
-                out.mkdir(parents=True)
-                (out / "LanternProbe.dll").write_bytes(b"fixture")
-                calls.append("build")
-            else:
-                assert supplied["APPDATA"] == env["APPDATA"]
-                assert "--import" in args
-                calls.append("import")
+            assert supplied["APPDATA"] == env["APPDATA"]
+            assert not kwargs["shell"] and "--import" in args
+            calls.append("import")
 
         def __enter__(self):
             return self
@@ -75,32 +60,11 @@ def test_environment_allowlist(tmp_path, monkeypatch, synthetic_sts):
         def wait(self, timeout=None):
             return 0
 
-    plan = launch.review(
-        tmp_path,
-        synthetic_sts,
-        {"format": "pck", "package_size": synthetic_sts.stat().st_size},
-        synthetic_sts.with_suffix(".exe"),
-        automatic=True,
-    )
     monkeypatch.setattr(subprocess, "Popen", FakeTool)
     autoload.import_project(
         root, sys.executable, env, capture / "import.log", lambda: False
     )
-    with launch.workspace(tmp_path, plan):
-        play._copy(
-            synthetic_sts.parent,
-            plan.target.parent,
-            True,
-            lambda: False,
-            lambda *_: None,
-        )
-        play._install(
-            plan.target.parent, env, capture / "build.log", lambda: False, plan
-        )
-        assert (
-            plan.target.parent / "mods/LanternProbe/LanternProbe.dll"
-        ).read_bytes() == b"fixture"
-    assert calls == ["import", "build"]
+    assert calls == ["import"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job lifecycle")

@@ -72,20 +72,21 @@ def test_private_capture(inputs):
     assert "escape" not in (a / "paths.txt").read_text()
 
 
-def test_retry_and_atlas(inputs):
+@pytest.mark.parametrize("location", ["banks/ui.bank", "audio/音乐/ui.bank", "ui.bank"])
+def test_retry_and_bank_request(inputs, location):
     _, s, log, _ = inputs
-    s["files"]["banks/ui.bank"] = {}
-    log.write_text("""Loading resource: res://b
+    s["files"][location] = {}
+    log.write_text(f"""Loading resource: res://b
 Failed loading resource: res://b
 Completed load for: 'res://b'
 Loading resource: res://b
 Completed load for: 'res://b'
-FMOD Sound System: LOADING BANK res://banks/ui.bank
-[INFO] AtlasManager: Loaded ui with 22 sprites
-Loading resource: res://images/atlases/ui.sprites/a.tres
-Loading resource: res://images/atlases/ui.sprites/a.tres
+FMOD Sound System: LOADING BANK res://{location}
+FMOD Sound System: LOADING BANK res://not-in-snapshot.bank
+Loading resource: res://generated/a.tres
+Loading resource: res://generated/a.tres
 """)
     run = parse_log(log, s)
     assert run["failed"] == run["completed"] == run["seen"] == ["b"]
-    assert run["bank_requests"] == ["banks/ui.bank"]
-    assert run["atlases"] == {"ui": 1}
+    assert run["bank_requests"] == [location]
+    assert run["unmatched"] == ["generated/a.tres"]

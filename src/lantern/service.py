@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -17,7 +18,7 @@ from pathlib import Path
 from . import children, launch, safe_paths
 from ._parse import normalize
 from .enhanced import aliases_for, merge, prepare
-from .play import auto_kind, find_engine, keep_state, stage
+from .play import auto_kind, find_engine, stage
 from .reports import export
 
 __all__ = ["Store", "analyze", "auto_kind", "export", "find_engine", "parse_log"]
@@ -86,8 +87,7 @@ def launch_args(root, snapshot, engine, path):
             raise ValueError(
                 "请选择与 PCK 同目录、同名的游戏程序 / Select the matching game executable"
             )
-        if launch.regular(source).stat().st_size != snapshot["package_size"]:
-            raise ValueError("资源包有变化，请重新扫描 / Rescan the changed package")
+        launch.check_package(source, snapshot)
         args = [str(exe)]
     else:
         launch.regular(source / "project.godot")
@@ -148,49 +148,90 @@ def _stored_run(body, key):
     run["id"] = key
     # Older rows have no content binding. Preserve them for historical inspection.
     run.setdefault("fingerprints", {})
+    run.setdefault("start", "—")
+    run.setdefault("end", "—")
     return run
 
 
+def _revision(snapshot, cancelled=lambda: False, *, legacy=False):
+    """Bind observations to scanned content, independent of scan ID, times and order."""
+    slot = "legacy_revision" if legacy else "revision"
+    cached = snapshot.get("_cache", {}).get(slot)
+    if cached:
+        return cached
+    digest = hashlib.sha256(snapshot.get("format", "project").encode())
+    files = snapshot["files"]
+    metadata_only = False
+    for index, path in enumerate(sorted(files)):
+        if not index % 1024 and cancelled():
+            raise InterruptedError
+        row = files[path]
+        # Boundary-safe encoding. Neither source text nor user paths go into a run.
+        cache = row.get("_cache", {})
+        sides = cache.get("sides")
+        # Pre-upgrade scans only recorded sidecar identities. Require the exact
+        # same set and signatures in that case, including additions/removals.
+        sig = cache.get("signature", ())
+        if (
+            (legacy or not sides)
+            and snapshot.get("format") != "pck"
+            and len(sig) >= 3
+            and sig[2]
+        ):
+            sides = ["stat", sig[2]]
+            metadata_only = True
+        data = [path, row.get("hash"), row.get("uid"), sides]
+        digest.update(json.dumps(data, separators=(",", ":")).encode("ascii"))
+    value = ("legacy:" if metadata_only else "") + digest.hexdigest()
+    if legacy and "_cache" in snapshot:
+        snapshot["_cache"][slot] = value
+    return value
+
+
 def current_run(snapshot, run):
-    """Project a stored observation onto the scanned revision without editing history."""
+    """Keep previous observations queryable without crediting another revision."""
     if "fingerprints" not in run:
-        return run  # direct, in-memory parser output
+        return run  # A projected view or fresh, in-memory parser output.
     hashes = run["fingerprints"]
     files = snapshot["files"]
     same_scan = bool(snapshot.get("snapshot_id")) and snapshot[
         "snapshot_id"
     ] == run.get("snapshot_id")
-    stale = {
-        p
-        for k in _EVIDENCE
-        for p in run.get(k, ())
-        if p not in files
-        or p not in hashes
-        or (hashes[p] != files[p].get("hash") or (not hashes[p] and not same_scan))
-    }
-    # Exclude private comparison data from the export and the projected view.
-    view = {k: v for k, v in run.items() if k != "fingerprints"}
-    if not stale:
+    revision = run.get("revision")
+    matches = (
+        _revision(snapshot, legacy=revision.startswith("legacy:")) == revision
+        if revision else same_scan
+    )
+    view = {k: v for k, v in run.items() if k not in ("fingerprints", "revision")}
+    if matches and all(
+        p in files
+        and p in hashes
+        and hashes[p] == files[p].get("hash")
+        and (hashes[p] or same_scan)
+        for key in _EVIDENCE
+        for p in run.get(key, ())
+    ):
+        if revision and revision.startswith("legacy:"):
+            view["warnings"] = [
+                *view.get("warnings", ()),
+                "旧快照的附属文件按文件信息核对，建议复测。 / "
+                "Legacy sidecars matched by metadata. Retest recommended.",
+            ]
         return view
-    for k in _EVIDENCE:
-        if k in run:
-            view[k] = [p for p in run[k] if p not in stale]
-    if "first_frame" in run:
-        view["first_frame"] = {
-            p: f for p, f in run["first_frame"].items() if p not in stale
-        }
-    if run.get("sampling"):
-        attempts = set(view.get("attempts", ()))
-        view["sampling"] = dict(
-            run["sampling"],
-            requests=len(attempts),
-            matched=len(attempts.intersection(view["seen"])),
-        )
-    view["valid"] = bool(view["seen"]) and run["valid"]
-    view.pop("added", None)
+
+    view["historical"] = True
+    view["history_seen"] = list(run.get("seen", ())) if run.get("valid") else []
+    for key in (*_EVIDENCE, "unmatched", "requests"):
+        if key in view:
+            view[key] = []
+    for key in ("sampling", "added", "unmapped_events", "atlases"):
+        view.pop(key, None)
+    if "first_frame" in view:
+        view["first_frame"] = {}
+    view["valid"] = False
     view["warnings"] = [
-        *("原始记录 / Original · " + warning for warning in run.get("warnings", ())),
-        f"已排除变更或版本未知的路径 / Changed or unverified paths excluded × {len(stale)}",
+        "历史记录，版本不同或无法核对。请在当前版本复测。 / "
+        "Historical run. The revision differs or is unknown. Retest this version."
     ]
     return view
 
@@ -207,6 +248,7 @@ class Store:
         )
         self.home.mkdir(parents=True, exist_ok=True)
         self._rescan_required = set()
+        self._legacy_revisions = {}
         with self.db() as db:
             # An existing SQLite file can belong to another program or be an
             # interrupted copy. Never attempt a partial schema repair on startup.
@@ -286,10 +328,25 @@ class Store:
 
     def runs(self, root):
         with self.db() as db:
-            return [
-                _stored_run(body, i)
-                for i, body in _history_rows(db, root, sessions=True)
-            ]
+            rows = [_stored_run(body, i) for i, body in _history_rows(db, root, sessions=True)]
+            canonical = project(root)
+            for run in rows:
+                key = run.get("snapshot_id")
+                if run.get("revision") or not isinstance(key, int) or not 0 < key < 2**63:
+                    continue
+                # Recover old bindings lazily, once per stored scan. Never rewrite the DB.
+                if key not in self._legacy_revisions:
+                    row = db.execute("SELECT root, body FROM snapshots WHERE id=?", (key,)).fetchone()
+                    try:
+                        self._legacy_revisions[key] = (
+                            (row[0], _revision(unpack(row[1]))) if row else None
+                        )
+                    except (ValueError, zlib.error, KeyError, TypeError, AttributeError):
+                        self._legacy_revisions[key] = None
+                binding = self._legacy_revisions[key]
+                if binding and _same_project(binding[0], canonical):
+                    run["revision"] = binding[1]
+            return rows
 
     def scan(self, root, exclude, progress, cancelled):
         from .core import LONG_LINE, scan
@@ -314,6 +371,7 @@ class Store:
             raise ValueError(
                 "部分文件读取失败，请重试 / Incomplete scan. Snapshot not saved."
             )
+        snapshot.setdefault("_cache", {})["revision"] = _revision(snapshot, cancelled)
         snapshot["created"] = stamp()
         body = pack(snapshot, cancelled)
         if cancelled():
@@ -352,9 +410,7 @@ class Store:
             raise ValueError(
                 "自动试玩需要启动副本 / Cannot import during automatic play"
             )
-        if automatic and self.home.is_relative_to(
-            Path(root).parent if snapshot.get("format") == "pck" else Path(root)
-        ):
+        if automatic and self.home.is_relative_to(Path(root)):
             raise ValueError("请将提灯放在工程外 / Keep Lantern outside the project")
         enhanced = enhanced or automatic
         previous = [current_run(snapshot, r) for r in self.runs(root)]
@@ -396,25 +452,15 @@ class Store:
                     cache_log = capture / "cache.tsv"
                 target = root
                 if automatic:
-                    target, engine, method = stage(
-                        self.home,
-                        root,
-                        engine,
-                        Path(tmp),
-                        capture,
-                        env,
-                        cancelled,
-                        progress,
-                        approval,
-                    )
-                if copied is not None:
-                    approval.verify_project(target, cancelled, copied=copied)
+                    stage(approval, capture, env, cancelled, copied)
+                    target = str(approval.target)
+                    method = approval.method
                 if cancelled():
                     raise InterruptedError
                 approval.verify()
                 args = launch_args(target, snapshot, engine, path)
                 if (
-                    Path(args[0]) != approval.executable
+                    Path(args[0]) != approval.engine
                     or Path(target) != approval.target
                     or launch.directory_id(tmp) != owner
                     or (capture and launch.directory_id(capture) != capture_id)
@@ -497,8 +543,6 @@ class Store:
                     info["warnings"].append(
                         "探针未返回有效采样，已保留普通日志 / Probe unavailable, log only"
                     )
-            if method == "sts2" and not stopped and code == 0:
-                keep_state(self.home, root, tmp)
             if stopped or code:
                 info["warnings"].append("运行中断 / Interrupted, exit " + str(code))
             if log:
@@ -510,6 +554,7 @@ class Store:
             }
             info.update(
                 snapshot_id=snapshot.get("snapshot_id"),
+                revision=_revision(snapshot),
                 fingerprints={
                     p: snapshot["files"][p].get("hash")
                     for k in _EVIDENCE
@@ -546,9 +591,7 @@ RESIDENT = re.compile(r"^Resource still in use: (res://.+?) \([^(]+\)$")
 FAIL = re.compile(
     r"(?:Failed loading resource: |Failed to load resource: |Cannot open file |Error loading resource: )['\"]?((?:res|uid)://.+)"
 )
-BANK = re.compile(r"FMOD Sound System: LOADING BANK res://(banks/[^:]+\.bank)")
-ATLAS = re.compile(r"\[INFO\] AtlasManager: Loaded (\w{1,128}) with \d+ sprites")
-SPRITE = re.compile(r"images/atlases/(\w+)\.sprites/.+\.tres")
+BANK = re.compile(r"FMOD Sound System: LOADING BANK res://([^:]+\.bank)")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 LOG_BYTES = 256 << 20
 LOG_LINES = 2_000_000
@@ -585,8 +628,6 @@ def parse_log(path, snapshot, cancelled=lambda: False):
     active = set()
     overlapping = set()
     banks = set()
-    atlases = {}
-    grouped = set()
     keys = set()
     key_bytes = 0
     unknown = errors = bad = 0
@@ -595,16 +636,12 @@ def parse_log(path, snapshot, cancelled=lambda: False):
         path, cancelled, size=LOG_BYTES, count=LOG_LINES, width=LOG_WIDTH
     ):
         text = ANSI.sub("", line.decode("utf-8", "replace")).strip()
-        header |= "Godot Engine v4." in text or "MegaDot v4." in text
+        header |= "Godot Engine v4." in text
         errors += int("ERROR:" in text or "CRASH" in text)
         bad += int("\ufffd" in text)
         if bank := BANK.fullmatch(text):
             if bank[1] in files:
                 banks.add(bank[1])
-            continue
-        if atlas := ATLAS.fullmatch(text):
-            if len(atlases) < 4096:
-                atlases.setdefault(atlas[1], 0)
             continue
         # Try one prefix only so malformed repeated starts stay linear.
         start = text.find("Completed load for: '")
@@ -655,13 +692,6 @@ def parse_log(path, snapshot, cancelled=lambda: False):
                     and match[1].startswith("res://")
                     and normalize(raw) == raw
                 ):
-                    if (
-                        (sprite := SPRITE.fullmatch(raw))
-                        and sprite[1] in atlases
-                        and raw not in grouped
-                    ):
-                        grouped.add(raw)
-                        atlases[sprite[1]] += 1
                     unmatched.add(raw)
     resident -= failed
     seen = completed | resident
@@ -670,10 +700,6 @@ def parse_log(path, snapshot, cancelled=lambda: False):
         warnings.append(f"曾加载失败 / Failed at least once × {len(failed)}")
     if banks:
         warnings.append(f"独立音频包请求 / FMOD bank requests × {len(banks)}")
-    if atlases:
-        warnings.append(
-            f"已加载图集 / Loaded atlases × {len(atlases)} · 子路径 / Child paths × {len(grouped)}"
-        )
     if not header or bad:
         warnings.append("日志可能不完整 / Header missing or decoding incomplete")
     if not completed:
@@ -690,7 +716,6 @@ def parse_log(path, snapshot, cancelled=lambda: False):
         "seen": sorted(seen),
         "completed": sorted(completed),
         "bank_requests": sorted(banks),
-        "atlases": atlases,
         "resident": sorted(resident - failed),
         "attempts": sorted(attempts),
         "failed": sorted(failed),
@@ -704,11 +729,14 @@ def parse_log(path, snapshot, cancelled=lambda: False):
 def analyze(snapshot, runs):
     runs = [current_run(snapshot, run) for run in runs]
     observations = defaultdict(list)
+    history = defaultdict(list)
     resident = defaultdict(list)
     cached = defaultdict(list)
     attempts = defaultdict(list)
     failures = defaultdict(list)
     for run in runs:
+        for path in run.get("history_seen", ()):
+            history[path].append(run["id"])
         if run["valid"]:
             for path in run["seen"]:
                 observations[path].append(run["id"])
@@ -721,7 +749,7 @@ def analyze(snapshot, runs):
             failures[path].append(run["id"])
         for path in set(run.get("attempts", ())) - failed - set(run["seen"]):
             attempts[path].append(run["id"])
-    latest = runs[0]["id"] if runs else None
+    latest = next((r["id"] for r in runs if not r.get("historical")), None)
     files = {}
     groups = set()
     stats = {
@@ -763,6 +791,18 @@ def analyze(snapshot, runs):
             )
             tags.append("review")
             stats["review"] += f["size"]
+        # These are clues to review, never graph edges or current runtime evidence.
+        clues = []
+        if f.get("potential"):
+            clues.append("potential")
+        if history.get(path):
+            clues.append("history")
+        if reason and clues:
+            reason = "retest" if "history" in clues else "potential"
+        if hits:
+            tags.extend(clues)
+        else:
+            tags[:0] = clues
         if group := f["duplicate"]:
             tags.append("duplicate")
             if group in groups:
@@ -777,6 +817,7 @@ def analyze(snapshot, runs):
             tags=tags,
             review_reason=reason,
             runs=hits,
+            history=history.get(path, []),
             resident=resident.get(path, []),
             cached=cached.get(path, []),
             attempts=attempts.get(path, []),

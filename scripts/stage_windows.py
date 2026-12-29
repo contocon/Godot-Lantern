@@ -48,6 +48,8 @@ def resources(root):
             rel = name.removeprefix("packaging/")
         else:
             continue
+        if rel.casefold().startswith("probes/") and rel not in {"probes/README.md", "probes/lantern_probe.gd"}:
+            raise ValueError("Unexpected probe content: " + rel)
         if rel in result:
             if result[rel].read_bytes().replace(b"\r\n", b"\n") != (root / name).read_bytes().replace(b"\r\n", b"\n"):
                 raise ValueError("Conflicting resource: " + rel)

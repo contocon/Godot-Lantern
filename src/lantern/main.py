@@ -230,7 +230,7 @@ def startup_window():
 def main():
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Godot Lantern")
-    app.setApplicationVersion("0.4.2")
+    app.setApplicationVersion("0.5.0")
     app.setStyle("Fusion")
     app.setFont(QFont("Microsoft YaHei UI", 10))
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))

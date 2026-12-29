@@ -21,7 +21,7 @@ def test_reject_wrong_head_dirty_and_skip(monkeypatch):
     with pytest.raises(ValueError):
         release.check_head(sha)
     args = [sys.executable, "-I", "-S", str(ROOT / "scripts/package_release.py"), "--reviewed", sha]
-    for arg in ("-SkipInstall", "--skip-install", "--game-copy"):
+    for arg in ("-SkipInstall", "--skip-install", "--extra-files"):
         p = subprocess.run([*args, arg], capture_output=True)
         assert p.returncode == 2 and b"unrecognized arguments" in p.stderr
 
@@ -54,13 +54,22 @@ def test_distribution_inventory():
     assert sorted(checks.nameset(approved)) == approved
     sources = checks.resources(ROOT)
     assert all(p.is_file() for p in sources.values())
-    assert "probes/sts2/LanternProbe.dll" not in sources
-    for name in ("README.md", "LICENSE", "RELINK.md", "licenses/PySide6.cdx.json",
-                 "probes/sts2/global.json", "probes/lantern_probe.gd"):
+    probes = {"probes/README.md", "probes/lantern_probe.gd"}
+    assert {n for n in approved if n.casefold().startswith("probes/")} == probes
+    assert {n for n in sources if n.casefold().startswith("probes/")} == probes
+    for name in ("README.md", "LICENSE", "RELINK.md", "licenses/PySide6.cdx.json"):
         assert name in sources
     assert not any(n.endswith((".dll", ".exe", ".log", ".ini", ".pck", ".save", ".db")) for n in approved)
     for path in ("installer/runtime.sha256", "installer/inno.sha256"):
         assert checks.manifest(ROOT / path)
+
+
+@pytest.mark.parametrize("path", ["probes/extra/build.ps1", "packaging/windows/Probes/extra.cs"])
+def test_staging_rejects_extra_probe_sources(tmp_path, path):
+    (tmp_path / "installer").mkdir()
+    (tmp_path / "installer/release-files.txt").write_text(path + "\n", encoding="utf8")
+    with pytest.raises(ValueError, match="Unexpected probe content"):
+        checks.resources(tmp_path)
 
 
 def test_release_secret_gate(tmp_path):

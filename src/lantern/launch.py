@@ -26,6 +26,16 @@ def regular(path):
     return path
 
 
+def check_package(path, snapshot):
+    """Reject a replaced package before attributing a run to the scanned assets."""
+    from .core import _signature
+
+    current = _signature(regular(path).stat())
+    expected = snapshot.get("_cache", {}).get("package_signature")
+    if expected != current or snapshot.get("package_size") != current[0]:
+        raise UnsafePath("发行包已变化或缺少版本信息，请重新扫描 / Rescan the package")
+
+
 def program(path):
     if not Path(path).is_absolute() or (
         os.name == "nt" and Path(path).suffix.lower() != ".exe"
@@ -44,22 +54,6 @@ def engine_candidate(path):
         except FileNotFoundError:
             pass
     return exe
-
-
-def compiler():
-    """Use the native Program Files SDK host; never resolve from PATH or a project."""
-    if os.name == "nt":
-        import ctypes
-
-        buf = ctypes.create_unicode_buffer(32768)
-        # CSIDL_PROGRAM_FILES (native x64 process).
-        if ctypes.windll.shell32.SHGetFolderPathW(0, 0x26, 0, 0, buf) == 0:
-            host = Path(buf.value) / "dotnet" / "dotnet.exe"
-            try:
-                return program(host)
-            except FileNotFoundError:
-                pass
-    raise ValueError("请安装标准位置的 .NET 9 SDK / Install the x64 .NET 9 SDK")
 
 
 def directory_id(path):
@@ -139,25 +133,20 @@ class Plan:
     enhanced: bool
     snapshot_id: int | None
     tmp: Path
-    host: Path | None
     bound: tuple
     directories: tuple
     project_files: tuple
+    sidecars: tuple = ()
+    source_patterns: tuple = ()
     _used: threading.Lock = field(
         default_factory=threading.Lock, compare=False, repr=False
     )
 
     @property
     def target(self):
-        if self.method == "sts2":
-            return self.tmp / "play" / self.root.name
         if self.method == "godot":
             return self.tmp / "play"
         return self.root
-
-    @property
-    def executable(self):
-        return self.target.with_suffix(".exe") if self.method == "sts2" else self.engine
 
     def verify(self):
         try:
@@ -168,8 +157,39 @@ class Plan:
         except (OSError, ValueError) as err:
             raise UnsafePath(_CHANGED) from err
 
-    def verify_project(self, folder, cancelled, *, copied=None, before_import=False):
+    def verify_sidecars(self, folder, cancelled):
+        """Check the input inventory before Godot may regenerate import metadata."""
+        from .core import _walk
+
+        expected = dict(self.sidecars)
+        sources = {path.casefold() for path, _ in self.project_files}
+        root = Path(folder)
+        warnings = []
+        for name, _ in _walk(root, self.source_patterns, cancelled, warnings, set()):
+            stem, _, suffix = name.rpartition(".")
+            if suffix.lower() not in {"uid", "import"} or stem.casefold() not in sources:
+                continue
+            if name not in expected:
+                raise UnsafePath(ASSET_CHANGED)
+            digest = hashlib.sha256()
+            try:
+                with checked_input(local_path(root / name, root=root)) as stream:
+                    while block := stream.read(1024**2):
+                        if cancelled():
+                            raise InterruptedError
+                        digest.update(block)
+            except FileNotFoundError as err:
+                raise UnsafePath(ASSET_CHANGED) from err
+            check_digest(name, expected.pop(name), digest.hexdigest())
+        if expected or any(w.startswith(("Cannot stat:", "Cannot read directory:")) for w in warnings):
+            raise UnsafePath(ASSET_CHANGED)
+
+    def verify_project(
+        self, folder, cancelled, *, copied=None, before_import=False, observed=None
+    ):
         """Check manual inputs or recheck the imported copy just before execution."""
+        if copied is None and not before_import and observed is None:
+            self.verify_sidecars(folder, cancelled)
         for name, expected in self.project_files:
             if cancelled():
                 raise InterruptedError
@@ -196,6 +216,8 @@ class Plan:
                         digest.update(block)
             except FileNotFoundError as err:
                 raise UnsafePath(ASSET_CHANGED) from err
+            if observed and name.endswith(".gd"):
+                expected = observed.get(name, expected)
             check_digest(name, expected, digest.hexdigest())
 
     def consume(self, home, root, snapshot, engine, enhanced, automatic):
@@ -207,8 +229,8 @@ class Plan:
             or self.engine != program(engine)
             or self.snapshot_id != snapshot.get("snapshot_id")
             or self.enhanced != bool(enhanced or automatic)
-            or automatic != (self.method in ("sts2", "godot"))
-            or (snapshot.get("format") == "pck") != (self.method in ("sts2", "pck"))
+            or automatic != (self.method == "godot")
+            or (snapshot.get("format") == "pck") != (self.method == "pck")
         ):
             raise UnsafePath(_CHANGED)
         self.verify()
@@ -216,23 +238,21 @@ class Plan:
 
 def review(home, root, snapshot, engine, *, automatic=False, enhanced=False):
     """Inspect files only. The UI displays this plan before passing it to trace."""
-    from .play import DATA, PROBES, auto_kind
+    from .play import PROBES, auto_kind
 
     home = local_path(home)
     root = local_path(root)
     pack = snapshot.get("format") == "pck"
     method = auto_kind(root) if automatic else ("pck" if pack else "project")
-    host = None
     files = []
     directories = [home, root.parent if pack else root]
-    if automatic and (not method or pack != (method == "sts2")):
+    if automatic and (pack or method != "godot"):
         raise ValueError("无法自动接入此目标 / Unsupported automatic target")
     if pack:
         engine = program(engine)
         if root.suffix.lower() != ".pck" or engine != root.with_suffix(".exe"):
             raise UnsafePath("请选择同名程序 / Choose the matching EXE")
-        if regular(root).stat().st_size != snapshot["package_size"]:
-            raise UnsafePath("请重新扫描发行包 / Rescan the package")
+        check_package(root, snapshot)
         files.append(root)
     else:
         engine = engine_candidate(engine)
@@ -240,26 +260,15 @@ def review(home, root, snapshot, engine, *, automatic=False, enhanced=False):
     files.append(engine)
     if method == "godot":
         files.append(PROBES / "lantern_probe.gd")
-    if method == "sts2":
-        host = compiler()
-        files.extend(
-            [
-                host,
-                root.parent / "release_info.json",
-                root.parent / DATA / "sts2.dll",
-                root.parent / DATA / "GodotSharp.dll",
-            ]
-        )
-        files.extend(
-            PROBES / "sts2" / f
-            for f in (
-                "global.json",
-                "NuGet.Config",
-                "LanternProbe.csproj",
-                "Measure.cs",
-                "LanternProbe.json",
-            )
-        )
+    sides = []
+    if not pack:
+        for item in snapshot["files"].values():
+            cache = item.get("_cache", {})
+            sig = cache.get("signature", ())
+            if len(sig) >= 3 and sig[2] and not cache.get("sides"):
+                # Older scans have file metadata only. Rescan to bind actual bytes.
+                raise UnsafePath(ASSET_CHANGED)
+            sides.extend((name, digest) for name, digest in cache.get("sides", ()))
     return Plan(
         root,
         engine,
@@ -267,7 +276,6 @@ def review(home, root, snapshot, engine, *, automatic=False, enhanced=False):
         bool(automatic or enhanced),
         snapshot.get("snapshot_id"),
         home / ("tmp-" + uuid4().hex[:16]),
-        host,
         tuple((p, fingerprint(p)) for p in files),
         tuple((p, directory_id(p)) for p in directories),
         ()
@@ -275,4 +283,6 @@ def review(home, root, snapshot, engine, *, automatic=False, enhanced=False):
         else tuple(
             (name, item.get("hash")) for name, item in snapshot["files"].items()
         ),
+        tuple(sides),
+        tuple(snapshot.get("_cache", {}).get("source_patterns", ())),
     )

@@ -2,7 +2,9 @@
 
 开发环境及用户版安装见 [README](../README.zh-CN.md)。开发支持范围由 pyproject.toml 指定。发行环境采用 Windows x64、CPython 3.13，仅使用普通 x64 构建。请先在无凭据的干净系统上验证 CPython 的来源与签名，从经过审查的提交运行脚本。
 
-## 0.4.2 Beta 的构建环境
+## 0.5.0 Beta 的构建环境
+
+本次沿用 0.4.2 已核验的 Python、Qt 和构建工具版本。
 
 2026-12-27 · 使用 [Python 官方 NuGet 分发](https://www.nuget.org/packages/python/3.13.17) 的常规 x64 解释器，CPython 3.13.17 自带 pip 26.2.2。下载文件 python.3.13.17.nupkg 的 SHA-256 为 dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5。用 dotnet nuget verify 检查仓库签名，用 Get-AuthenticodeSignature 检查 python.exe 和 python313.dll 的 Python Software Foundation 签名。解压后用 tools 目录下的 python.exe 替换下文的 py -3.13，发行打包同样使用该解释器。
 
@@ -55,13 +57,6 @@ git diff --no-index -- requirements/windows-py313.lock "$review\candidate.lock"
 4. git diff 的退出码 1 表示存在差异。逐项复查新增、删除、平台、哈希及许可证变化，并从上游核对摘要。审核通过后才将候选锁作为独立改动纳入仓库，同步项目声明、工具版本核验、第三方材料、配套源码与 SBOM。若存在未知来源、撤回或校验失败，保留旧锁。
 5. 重新执行上文两条准备命令，分别使用新目录。再运行完整测试与独立发行构建，核验 ZIP、校验文件和对应源码。变更记录写明所用 CPython、初始 pip、审查工具提交及所核对的版本。
 
-## 可选 STS2 探针
+## Godot 探针
 
-通用构建使用探针源文件。仅在本人明确选择可信的 Windows v0.113.0 测试副本后编译，无需将游戏文件放进仓库。使用微软官方 x64 .NET 9 SDK，检查安装来源和签名。脚本从系统 Program Files 定位 dotnet.exe，按 [global.json](https://learn.microsoft.com/en-us/dotnet/core/tools/global-json) 选择已装的稳定版 9.0 SDK。本次合成验收使用 9.0.302。
-
-~~~powershell
-pwsh -NoProfile -File probes/sts2/build.ps1 -GameCopy 'D:\Test\GameCopy' -Output 'D:\Test\ProbeBuild'
-if ($LASTEXITCODE) { throw 'probe build' }
-~~~
-
-输出目录须为本地固定盘上全新目录，其父目录已存在且受信任。保持它位于副本与源码目录之外。脚本检查副本版本、两个受管引用的程序集名称、路径和输出，引用源只读。项目只编译 Measure.cs，清空 NuGet 包源、回退源和审核源，独立设置 SDK 工作目录与缓存，关闭自动遥测和后台构建服务器。游戏引用禁止复制到输出。仅将生成的 LanternProbe 文件夹放入测试副本。private-build 包含本地构建信息，探针产物只供本地使用，避免对外分发游戏程序集、日志、存档和个人路径。详见[探针说明](../probes/README.md)。
+随包提供 [GDScript 探针](../probes/README.md)。构建提灯无需安装 Godot。自动试玩需本机提供与工程版本匹配的 Godot 4 编辑器，探针面向 4.5 及以上版本。

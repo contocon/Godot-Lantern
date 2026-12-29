@@ -160,12 +160,6 @@ packaging/windows/qt-python-mesa/qt-python/wheel-comparison.json
 packaging/windows/使用说明.txt
 probes/README.md
 probes/lantern_probe.gd
-probes/sts2/LanternProbe.csproj
-probes/sts2/LanternProbe.json
-probes/sts2/Measure.cs
-probes/sts2/NuGet.Config
-probes/sts2/build.ps1
-probes/sts2/global.json
 pyproject.toml
 requirements/windows-py313.lock
 scripts/benchmark.py
@@ -185,9 +179,11 @@ src/lantern/_parse.py
 src/lantern/autoload.py
 src/lantern/children.py
 src/lantern/core.py
+src/lantern/dynamic.py
 src/lantern/enhanced.py
 src/lantern/launch.py
 src/lantern/main.py
+src/lantern/observe.py
 src/lantern/pck.py
 src/lantern/play.py
 src/lantern/reports.py
@@ -199,8 +195,10 @@ tests/test_autoload.py
 tests/test_children41.py
 tests/test_core.py
 tests/test_distribution_security.py
+tests/test_dynamic.py
 tests/test_enhanced.py
 tests/test_locked_env.py
+tests/test_observe.py
 tests/test_pack_ui.py
 tests/test_parse_security.py
 tests/test_pck.py

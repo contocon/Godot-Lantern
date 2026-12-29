@@ -340,3 +340,27 @@ def test_link_loop(project):
     result = scan(project)
     assert "Link skipped: loop" in result["warnings"]
     assert not any(path.startswith("loop/") for path in result["files"])
+
+
+def test_dynamic_candidates_use_exact_inventory_and_source_line(tmp_path):
+    put(tmp_path, "project.godot", "[application]\n")
+    put(tmp_path, "music/a.ogg", b"a")
+    put(tmp_path, "music/C.ogg", b"C")
+    put(tmp_path, "music/other.ogg", b"other")
+    put(tmp_path, "main.gd", 'const FILES = ["a", "b", "c"]\nfunc fetch(i):\n'
+        '    return load("res://music/" + FILES[i] + ".ogg")\n')
+    s = scan(tmp_path)
+    a = s["files"]["music/a.ogg"]
+    assert a["potential"] == [["main.gd", 3]]
+    assert not a["refs"] and not a["reachable"] and not s["missing"]
+    assert not s["files"]["main.gd"]["deps"]
+    assert any("line 3" in msg for msg in s["files"]["main.gd"]["errors"])
+    assert not any(s["files"][f"music/{x}.ogg"].get("potential") for x in ("C", "other"))
+    put(tmp_path, "music/b.ogg", b"b")
+    again = scan(tmp_path, previous=json.loads(json.dumps(s)))
+    assert again["files"]["music/b.ogg"]["potential"] == [["main.gd", 3]]
+    assert again["files"]["music/a.ogg"]["potential"] == a["potential"]
+    put(tmp_path, "main.gd", "func fetch(i): return load(get_path(i))\n")
+    last = scan(tmp_path, previous=again)
+    assert not any(row.get("potential") for row in last["files"].values())
+    assert any("line 1" in msg for msg in last["files"]["main.gd"]["errors"])

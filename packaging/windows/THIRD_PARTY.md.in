@@ -10,7 +10,7 @@ This package uses Qt Core, Gui, Widgets, Network, SVG, related plugins and trans
 
 - [Rebuild instructions](RELINK.md) and [the editable initializer modules](qt-python-mesa/README.md)
 - [Qt third-party acknowledgments](licenses/Qt-6.12.1/README.md), [Mesa](qt-python-mesa/Mesa-llvmpipe.txt) and [LLVM](qt-python-mesa/LLVM-3.6.2.txt)
-- Download `Godot-Lantern-0.4.2-beta-mitnc-source.zip` and `Qt-6.12.1-source-archives.zip` free of charge from the [same release as this package](https://github.com/contocon/Godot-Lantern/releases/tag/v0.4.2-beta-mitnc). [Upstream sources and SHA-256](licenses/Qt-6.12.1/SOURCES.txt) include qtbase, qtsvg, qtimageformats, qttranslations and pyside-setup (including Shiboken). Keep the matching sources available when redistributing.
+- Download `Godot-Lantern-0.5.0-beta-mitnc-source.zip` and `Qt-6.12.1-source-archives.zip` free of charge from the [same release as this package](https://github.com/contocon/Godot-Lantern/releases/tag/v0.5.0-beta-mitnc). [Upstream sources and SHA-256](licenses/Qt-6.12.1/SOURCES.txt) include qtbase, qtsvg, qtimageformats, qttranslations and pyside-setup (including Shiboken). Keep the matching sources available when redistributing.
 
 ## Windows x64
 
@@ -18,7 +18,7 @@ This package uses Qt Core, Gui, Widgets, Network, SVG, related plugins and trans
 
 This build relies on Windows 10/11 for the UCRT and on the system x64 Visual C++ v14 runtime. It does not supply separate Microsoft runtime DLLs. Obtain the [supported Microsoft x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) from Microsoft if needed. Microsoft code embedded in the Windows build of CPython remains subject to its additional terms. Distributors must require external end users and further distributors to agree to equivalent protections for that code.
 
-This distribution includes no game data, Godot engine, or .NET runtime. LanternProbe is compiled from the supplied project source. Only run software and projects you trust.
+The runtime probe is supplied as GDScript. Provide your own Godot editor and project. Only run software and projects you trust.
 
 ## Windows installer
 

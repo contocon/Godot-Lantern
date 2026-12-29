@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 
 import pytest
@@ -81,30 +80,42 @@ def test_automatic_without_manual_probe(tmp_path, monkeypatch):
     assert "idle.svg" not in run["fingerprints"]
     assert run["added"] == 1
     (root / "icon.svg").write_text("<svg/>")
-    restored = store.scan(root, [], lambda *_: None, lambda: False)
+    expanded = store.scan(root, [], lambda *_: None, lambda: False)
+    assert service.analyze(expanded, store.runs(root))["stats"]["observed"] == 0
+    restored = store.scan(root, ["ignore.svg"], lambda *_: None, lambda: False)
     assert not service.current_run(restored, run)["seen"]
     assert service.analyze(restored, store.runs(root))["stats"]["observed"] == 1
 
 
-def test_pack_auto_detection_and_private_copy(tmp_path):
-    src = tmp_path / "input"
+def test_project_copy_boundaries(tmp_path):
+    src = tmp_path / "source"
     src.mkdir()
-    pack = src / "SlayTheSpire2.pck"
-    pack.touch()
-    pack.with_suffix(".exe").touch()
-    (src / play.DATA).mkdir()
-    for name in ("sts2.dll", "GodotSharp.dll"):
-        (src / play.DATA / name).touch()
-    for name in ("SAVE", "mods", "Sentry"):
+    (src / "project.godot").touch()
+    for name in (".git", ".godot", ".import"):
         (src / name).mkdir()
         (src / name / "private").touch()
-    assert play.auto_kind(pack) == ""
-    (src / "release_info.json").write_text(json.dumps({"version": "v0.113.0"}))
-    assert play.auto_kind(pack) == "sts2"
     dest = tmp_path / "out"
-    play._copy(src, dest, True, lambda: False, lambda *_: None)
-    assert (dest / pack.name).exists() and not list(dest.rglob("private"))
+    play._copy(src, dest, lambda: False, lambda *_: None)
+    assert (dest / "project.godot").exists() and not list(dest.rglob("private"))
     with pytest.raises(ValueError):
-        play._copy(src, src / "nested", False, lambda: False, lambda *_: None)
+        play._copy(src, src / "nested", lambda: False, lambda *_: None)
     with pytest.raises(InterruptedError):
-        play._copy(src, tmp_path / "cancel", True, lambda: True, lambda *_: None)
+        play._copy(src, tmp_path / "cancel", lambda: True, lambda *_: None)
+
+
+def test_export_requires_explicit_launch(tmp_path, synthetic_pack):
+    pack = synthetic_pack
+    home = tmp_path / "data"
+    home.mkdir()
+    from lantern.pck import scan
+
+    snapshot = scan(pack)
+    assert play.auto_kind(pack) == ""
+    exe = pack.with_suffix(".exe")
+    with pytest.raises(ValueError, match="Unsupported automatic target"):
+        launch.review(home, pack, snapshot, exe, automatic=True)
+    for enhanced in (False, True):
+        plan = launch.review(home, pack, snapshot, exe, enhanced=enhanced)
+        assert plan.method == "pck" and plan.target == pack and plan.engine == exe
+        assert {f for f, _ in plan.bound} == {pack, exe}
+        assert not plan.tmp.exists()

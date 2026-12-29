@@ -77,6 +77,8 @@ NAV = [
     ("gear", "设置", "Settings"),
 ]
 TAGS = {
+    "history": ("历史曾加载", "Historical load", GOLD),
+    "potential": ("潜在动态引用", "Potential dynamic reference", "#C4A4FF"),
     "loaded": ("已确认加载", "Loaded", GREEN),
     "attempt": ("仅尝试", "Attempt only", GOLD),
     "failed": ("加载失败", "Load failed", RED),
@@ -442,7 +444,7 @@ class Window(QMainWindow):
     def build(self):
         self.busy = True
         t = self.t
-        self.setWindowTitle("Godot Lantern   /   " + t("提灯 v0.4.2 Beta", "v0.4.2 Beta"))
+        self.setWindowTitle("Godot Lantern   /   " + t("提灯 v0.5.0 Beta", "v0.5.0 Beta"))
         outer = box(h=True, g=0, style="base")
         self.setCentralWidget(outer.parentWidget())
         self.setStyleSheet(STYLE)
@@ -461,7 +463,7 @@ class Window(QMainWindow):
             w.setCheckable(True)
             self.nav.append(w)
         button(rail, t("English", "简体中文"), self.language, "globe")
-        label(rail, "0.4.2 Beta", "note")
+        label(rail, "0.5.0 Beta", "note")
         main = box(outer, g=0)
         bar = box(main, True, 12, 7, "bar")
         self.projects = combo(bar, stretch=1)
@@ -475,12 +477,6 @@ class Window(QMainWindow):
         self.scanbtn = button(bar, t("重新扫描", "Rescan"), self.scan, "refresh")
         self.playbtn = button(
             bar, t("试玩并分析", "Play && analyze"), self.play, "play", "action"
-        )
-        self.playbtn.setToolTip(
-            t(
-                "自动准备带探针的临时副本，游戏退出后合并记录",
-                "Prepare a temporary copy with a probe and merge results on exit",
-            )
         )
         self.outbtn = button(bar, t("导出报告", "Export"), self.export, "export")
         self.stack = QStackedWidget()
@@ -812,6 +808,7 @@ class Window(QMainWindow):
             ],
             {
                 "loaded": self.tag("loaded"),
+                "history": self.tag("history"),
                 "cached": t("缓存命中", "Cache hit"),
                 "resident": t("退出时驻留", "Resident at exit"),
                 "unmatched": t("未映射路径", "Unmapped paths"),
@@ -836,6 +833,16 @@ class Window(QMainWindow):
 
     def review_reason(self, f):
         t = self.t
+        if f.get("history") and not f["runs"]:
+            return t(
+                "旧版本曾加载此路径。请在当前版本复测相关场景。",
+                "A previous version loaded this path. Retest the scene in this version.",
+            )
+        if f.get("review_reason") == "potential":
+            return t(
+                "脚本可以拼出此路径。试玩相应场景，核对实际加载结果。",
+                "The script can build this path. Play the scene to check what loads.",
+            )
         if f.get("review_reason") == "unreachable":
             return t(
                 "从工程入口未找到引用链，所选试玩中也未观察到加载。",
@@ -850,6 +857,17 @@ class Window(QMainWindow):
 
     def trace_mode(self, enabled):
         t = self.t
+        self.playbtn.setText(
+            t("运行追踪", "Runtime") if self.packed else t("试玩并分析", "Play && analyze")
+        )
+        self.playbtn.setToolTip(
+            t("导入日志或选择同名程序", "Import logs or select the matching EXE")
+            if self.packed
+            else t(
+                "自动准备带探针的临时副本，游戏退出后合并记录",
+                "Prepare a temporary copy with a probe and merge results on exit",
+            )
+        )
         self.testbtn.setText(
             t("增强启动", "Launch +") if enabled else t("普通启动", "Launch")
         )
@@ -858,6 +876,19 @@ class Window(QMainWindow):
             if enabled
             else t("导入日志", "Import log")
         )
+        if self.packed:
+            self.runtime_hint.setText(
+                t(
+                    "PCK 需在导出前接入探针。可导入同一局的日志和 TSV，或对已接入探针的可信副本使用增强启动。",
+                    "For PCK files, add the probe before export. Import a matching log and TSV or use Launch + on a trusted, instrumented copy.",
+                )
+                if enabled
+                else t(
+                    "可导入已有日志，或在可信副本中点「普通启动」选择 PCK 旁的同名 EXE。",
+                    "Import a log or use Launch to select the matching EXE beside a trusted copy of the PCK.",
+                )
+            )
+            return
         self.runtime_hint.setText(
             t(
                 "在可信副本接入探针后点击增强启动，或导入同一次运行的日志和 TSV 采样文件。",
@@ -875,11 +906,11 @@ class Window(QMainWindow):
         self.details(
             t("增强追踪 · 接入探针", "Enhanced tracing · Probe setup"),
             t(
-                "点顶部「试玩并分析」自动准备工程副本和探针。以下为手动模式。\n\n1. 准备可信的测试副本。在提灯目录查看 docs/enhanced.md，按说明接入 probes/ 中的探针。\n\n"
+                "源码工程可用「试玩并分析」自动接入。PCK 需在导出前接入探针。以下为手动模式。\n\n1. 准备可信的测试副本。在提灯目录查看 docs/enhanced.md，按说明接入 probes/ 中的探针。\n\n"
                 "2. 扫描副本，勾选自备探针，点击增强启动。提灯为子进程单独设置个人目录。游戏仍可写入副本、其他固定路径或访问网络。\n\n"
                 "3. 关闭游戏后，在证据筛选中选择缓存命中。双击资源查看每次测试的首次命中帧。\n\n"
                 "已有采样时，勾选自备探针，依次导入同一局的详细日志和 TSV 文件。",
-                "Play & analyze prepares a temporary copy and probe. For manual setup, follow these steps.\n\n1. Prepare a trusted test copy. Follow docs/enhanced.md in the Lantern folder to integrate the probe from probes/.\n\n"
+                "Play & analyze prepares a source project copy. For PCK files, add the probe before export. Manual setup follows.\n\n1. Prepare a trusted test copy. Follow docs/enhanced.md in the Lantern folder to integrate the probe from probes/.\n\n"
                 "2. Scan the copy, check Own probe and click Launch +. Lantern redirects user directories for the child process. The game can still write to the copy or other fixed paths and access the network.\n\n"
                 "3. Close the game. Filter by Cache hit and double-click a resource for the first hit frame in each run.\n\n"
                 "For existing captures, enable Own probe and import the verbose log and TSV from the same run.",
@@ -925,6 +956,11 @@ class Window(QMainWindow):
         if not item:
             self.runinfo.setPlainText(
                 t(
+                    "还没有运行记录。可导入这个 PCK 对应的 Godot --verbose 日志。",
+                    "No runs yet. Import a Godot --verbose log for this PCK.",
+                )
+                if self.packed
+                else t(
                     "点击顶部「试玩并分析」，或导入 Godot --verbose 日志。",
                     "Click Play & analyze or import a Godot --verbose log.",
                 )
@@ -932,23 +968,18 @@ class Window(QMainWindow):
             return
         r = item.record
         details = []
-        if r.get("automatic"):
+        if r.get("historical"):
+            details.append(self.tag("history") + f" × {len(r['history_seen'])}")
+        elif r.get("automatic"):
             details.append(
                 t("本次新增确认 ", "Newly confirmed ") + str(r.get("added", "—"))
             )
-            if self.packed and not r.get("sampling"):
-                details.append(
-                    t(
-                        "请在游戏测试档启用 LanternProbe，再点「试玩并分析」。",
-                        "Enable LanternProbe in the test profile, then use Play & analyze again.",
-                    )
-                )
         self.runinfo.setPlainText(
             "\n".join(
                 [
                     f"#{r['id']}   {r['name']}",
                     *details,
-                    *self.sampling_lines(r),
+                    *([] if r.get("historical") else self.sampling_lines(r)),
                     *(
                         [t("采样目录 ", "Capture folder ") + "traces/" + r["capture"]]
                         if r.get("capture")
@@ -1343,7 +1374,6 @@ class Window(QMainWindow):
         )
 
     def play_prompt(self, plan):
-        kind = plan.method
         t = self.t
         dialog = QDialog(self)
         dialog.setWindowTitle(t("试玩并分析", "Play & analyze"))
@@ -1364,10 +1394,8 @@ class Window(QMainWindow):
         lines = [
             t("来源  ", "Source  ") + str(plan.root),
             t("目标  ", "Target  ") + str(plan.target),
-            t("程序  ", "Program  ") + str(plan.executable),
+            t("程序  ", "Program  ") + str(plan.engine),
         ]
-        if plan.host:
-            lines.append(t("编译  ", "Compiler  ") + str(plan.host))
         paths.setPlainText("\n".join(lines))
         paths.setMinimumHeight(78)
         layout.addWidget(paths)
@@ -1380,26 +1408,15 @@ class Window(QMainWindow):
             "note",
             True,
         )
-        if kind == "sts2":
-            label(
-                layout,
-                t(
-                    "用本机 .NET 9 和副本运行库离线编译 LanternProbe，然后启动游戏。正常退出后更新测试 SAVE。首次如需启用模组，请在测试档启用后退出重试。",
-                    "Build LanternProbe offline using .NET 9 and the copied libraries, then run the game. A clean exit updates the test SAVE. Enable the mod in the test profile and retry if needed.",
-                ),
-                "note",
-                True,
-            )
-        else:
-            label(
-                layout,
-                t(
-                    "Godot 会先预导入资源，期间可能执行插件，再运行带探针的工程代码。",
-                    "Godot will pre-import resources, which can execute plugins, then run the project with the probe.",
-                ),
-                "note",
-                True,
-            )
+        label(
+            layout,
+            t(
+                "预导入可能执行插件。Godot 4.5 还会在临时副本中记录 GDScript 同步加载的返回结果。",
+                "Import may run plugins. On Godot 4.5 the temporary copy also records synchronous GDScript load results.",
+            ),
+            "note",
+            True,
+        )
         name = QLineEdit()
         default = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         name.setPlaceholderText(
@@ -1429,23 +1446,17 @@ class Window(QMainWindow):
         if self.job or not self.data:
             return
         t = self.t
-        kind = service.auto_kind(self.root)
-        if not kind:
+        if self.packed:
             self.go(3)
-            self.details(
-                t("手动追踪", "Manual tracing"),
-                t(
-                    "自动接入支持 Godot 源码工程和适配的《杀戮尖塔 2》发行包。此包可导入已有日志，或准备可信副本后选择普通启动。",
-                    "Automatic setup supports Godot projects and compatible Slay the Spire 2 packs. Import a log for this pack or use Launch on a trusted copy.",
-                ),
+            return
+        if not service.auto_kind(self.root):
+            self.error(
+                t("缺少 project.godot，请重新打开工程。", "Reopen a project containing project.godot.")
             )
             return
-        if kind == "sts2":
-            engine = str(Path(self.root).with_suffix(".exe"))
-        else:
-            engine = self.project_engine(automatic=True)
-            if not engine:
-                return
+        engine = self.project_engine(automatic=True)
+        if not engine:
+            return
         try:
             plan = launch.review(
                 self.db.home, self.root, self.raw, engine, automatic=True
@@ -1457,9 +1468,8 @@ class Window(QMainWindow):
         name = self.play_prompt(plan)
         if name is None:
             return
-        if kind == "godot":
-            self.db.set_setting("engine", engine)
-            self.engine.setText(engine)
+        self.db.set_setting("engine", engine)
+        self.engine.setText(engine)
         self.go(3)
 
         def completed(run):
@@ -1597,7 +1607,7 @@ class Window(QMainWindow):
                     "\n程序拥有当前用户的文件和网络权限，可能改写缓存、本机或云存档。取消可继续静态查看。",
                     "\nThis uses your file and network permissions and may change caches, local saves or cloud saves. Cancel to keep browsing.",
                 )
-                + f"\n\n{plan.target}\n{plan.executable}"
+                + f"\n\n{plan.target}\n{plan.engine}"
             )
             yes = msg.addButton(t("启动测试", "Launch"), QMessageBox.AcceptRole)
             no = msg.addButton(t("取消", "Cancel"), QMessageBox.RejectRole)
@@ -1783,6 +1793,7 @@ class Window(QMainWindow):
 
     def update_pages(self):
         self.busy = True
+        self.trace_mode(self.enhanced.isChecked())
         all_runs = [service.current_run(self.raw, r) for r in self.db.runs(self.root)]
         self.unchecked.intersection_update(r["id"] for r in all_runs)
         self.chosen = [r for r in all_runs if r["id"] not in self.unchecked]
@@ -1813,9 +1824,11 @@ class Window(QMainWindow):
         for run in all_runs:
             item = QTreeWidgetItem(
                 [
-                    f"#{run['id']}  {run['name']}",
-                    str(len(run["seen"])),
-                    str(len(requests(run))),
+                    f"#{run['id']}  "
+                    + (t("历史 · ", "History · ") if run.get("historical") else "")
+                    + run["name"],
+                    "—" if run.get("historical") else str(len(run["seen"])),
+                    "—" if run.get("historical") else str(len(requests(run))),
                 ]
             )
             item.record = run
@@ -1967,6 +1980,8 @@ class Window(QMainWindow):
                 else t("暂无运行记录", "No runs yet")
             )
             nums[1] = ("—", hint)
+        elif all(r.get("historical") for r in self.chosen):
+            nums[1] = ("—", t("仅有历史记录，请复测", "History only · retest"))
         for (value, desc), (n, m) in zip(self.metrics, nums):
             value.setText(n)
             desc.setText(m)
@@ -2036,6 +2051,10 @@ class Window(QMainWindow):
         )
         obs = {}
         for r in self.chosen:
+            for p in r.get("history_seen", ()):
+                ids, keys = obs.setdefault(p, ([], set()))
+                keys.add("history")
+                ids.append(f"#{r['id']}" + t("(历史)", "(past)"))
             seen, failed = set(r["seen"]), set(r.get("failed", []))
             resident = set(r.get("resident", ()))
             cached = set(r.get("cached", ()))
@@ -2058,6 +2077,7 @@ class Window(QMainWindow):
                 suffix = {"failed": "!", "attempt": "?", "loaded": ""}[status]
                 ids.append(f"#{r['id']}{suffix}")
         evidence = {
+            "history": self.tag("history"),
             "unmatched": t("未映射路径", "Unmapped paths"),
             "cached": t("缓存命中", "Cache hit"),
             "loaded": self.tag("loaded"),
@@ -2077,6 +2097,9 @@ class Window(QMainWindow):
                 for p, (ids, keys) in sorted(obs.items())
             ]
         )
+        if self.chosen and all(r.get("historical") for r in self.chosen):
+            self.merged.setText(t("仅有历史记录，请在当前版本复测。", "History only. Retest this version."))
+            return
         self.merged.setText(
             t("合并记录 ", "Merged ")
             + str(len(self.chosen))
@@ -2147,6 +2170,14 @@ class Window(QMainWindow):
                     ),
                     " · ".join(self.tag(k) for k in f["tags"]),
                     self.review_reason(f),
+                    *(
+                        self.tag("potential") + f"    {source}:{line}"
+                        for source, line in f.get("potential", ())
+                    ),
+                    *(
+                        self.tag("potential") + f"    {p}:{line} → " + ", ".join(paths)
+                        for line, paths in f.get("possible_loads", ())
+                    ),
                     t("依赖解析    ", "Dependency analysis    ")
                     + (
                         t("受限", "Limited")
@@ -2169,6 +2200,7 @@ class Window(QMainWindow):
             for run in self.chosen:
                 for field, tag in (
                     ("runs", "loaded"),
+                    ("history", "history"),
                     ("attempts", "attempt"),
                     ("failed", "failed"),
                 ):

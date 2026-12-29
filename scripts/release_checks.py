@@ -102,7 +102,7 @@ def verify_app(src, app, root, venv):
         expect[name] = digest(app / name)
     actual = hashes(app)
     exact(actual, expect, "Windows payload")
-    for needed in ("probes/lantern_probe.gd", "probes/sts2/Measure.cs", "probes/sts2/global.json",
+    for needed in ("probes/lantern_probe.gd", "probes/README.md",
                    "LICENSE", "licenses/Python.txt", "licenses/LGPL-3.0-only.txt",
                    "licenses/GPL-3.0-only.txt", "qt-python-mesa/README.md",
                    "licenses/Qt-6.12.1/README.md", "licenses/INNO-LICENSE.txt",

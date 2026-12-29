@@ -4,14 +4,12 @@
 Build a development copy. For a release, use scripts/package_release.py.
 .DESCRIPTION
 -SkipInstall reuses a development venv. -PythonHome specifies its root.
--GameCopy explicitly opts in to a separate local-only probe build.
 -StageOnly leaves the new folder under build for the calling packager.
 #>
 [CmdletBinding()]
-param([switch]$SkipInstall, [string]$GameCopy, [string]$PythonHome, [switch]$StageOnly)
+param([switch]$SkipInstall, [string]$PythonHome, [switch]$StageOnly)
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath (Split-Path $PSScriptRoot)
-if ($StageOnly -and $GameCopy) {throw 'Keep local probes out of staging.'}
 foreach ($path in 'build','dist','.venv') {
     $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     if ($item -and $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {throw 'Build root is a link.'}
@@ -47,19 +45,13 @@ Invoke-BuildPython -m PyInstaller --onedir --windowed --noupx --name Godot-Lante
 $app = "$stage\Godot-Lantern"
 $filtered = "$stage\filtered\Godot-Lantern"
 Invoke-BuildPython scripts/stage_windows.py $app $filtered
-if ($GameCopy) {
-    & ./probes/sts2/build.ps1 -GameCopy $GameCopy -Output "$stage/probe"
-    [IO.File]::Copy("$stage/probe/LanternProbe/LanternProbe.dll", "$filtered/probes/sts2/LanternProbe.dll")
-    Write-Host "Private probe build only: $filtered"
-    return
-}
 if ($StageOnly) {
     [IO.File]::Move("$pwd/build/lantern.ico", "$stage/lantern.ico")
     return
 }
 [IO.Directory]::CreateDirectory("$pwd/dist") | Out-Null
 $out = "$pwd/dist/Godot-Lantern"
-$zip = "$pwd/dist/Godot-Lantern-0.4.2-beta-mitnc-win64.zip"
+$zip = "$pwd/dist/Godot-Lantern-0.5.0-beta-mitnc-win64.zip"
 if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $zip)) { throw 'Existing dist preserved.' }
 Compress-Archive -LiteralPath $filtered -DestinationPath "$stage/dev.zip"
 [IO.Directory]::Move($filtered, $out)

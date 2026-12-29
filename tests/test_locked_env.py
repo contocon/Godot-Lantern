@@ -2,7 +2,6 @@
 
 import hashlib
 import importlib.util
-import json
 import os
 from pathlib import Path
 import stat
@@ -10,7 +9,6 @@ import subprocess
 import sys
 import tomllib
 from types import SimpleNamespace
-import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -104,21 +102,3 @@ def test_cli_refuses_skip_install_before_creating_destination(tmp_path):
     )
     assert result.returncode == 2 and b"--skip-install" in result.stderr
     assert not dst.exists()
-
-
-def test_probe_only_uses_local_references():
-    root = ROOT / "probes/sts2"
-    nuget = ET.parse(root / "NuGet.Config")
-    for section in ("packageSources", "fallbackPackageFolders", "auditSources"):
-        assert [e.tag for e in nuget.find(section)] == ["clear"]
-    config = json.loads((root / "global.json").read_text("utf-8"))
-    assert config["sdk"] == {"version": "9.0.100", "rollForward": "latestFeature", "allowPrerelease": False}
-    project = ET.parse(root / "LanternProbe.csproj")
-    assert project.findtext(".//TargetFramework") == "net9.0"
-    assert not project.findall(".//PackageReference")
-    assert {r.get("Include") for r in project.findall(".//Compile")} == {"Measure.cs"}
-    refs = project.findall(".//Reference")
-    assert {r.get("Include") for r in refs} == {"GodotSharp", "sts2"}
-    for ref in refs:
-        assert ref.get("HintPath") == f"$(LanternGameData)/{ref.get('Include')}.dll"
-        assert ref.get("Private") == "false"

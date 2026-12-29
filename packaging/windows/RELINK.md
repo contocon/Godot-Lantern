@@ -1,6 +1,6 @@
 # Rebuilding Lantern with modified Qt for Python modules
 
-This guide applies to the Windows x64 source distribution of Godot Lantern 0.4.2 Beta, built with CPython 3.13, PyInstaller 6.22.3, PySide6 Essentials 6.12.1 and Shiboken6 6.12.1.
+This guide applies to the Windows x64 source distribution of Godot Lantern 0.5.0 Beta, built with CPython 3.13, PyInstaller 6.22.3, PySide6 Essentials 6.12.1 and Shiboken6 6.12.1.
 
 The native Qt and binding libraries live under the portable app's _internal folder. Close the app and use a writable copy to replace compatible libraries and plugins, preserving the directory structure. The Python package initializers are embedded in the executable. To change them, rebuild the executable in a separate directory.
 
@@ -28,7 +28,7 @@ Edit those installed package files as desired or install compatible modified whe
 pwsh -File scripts/build.ps1 -SkipInstall
 ~~~
 
-The -SkipInstall switch preserves the modified packages. The rebuilt application appears in dist/Godot-Lantern. The optional adapter is compiled separately using a trusted local copy and .NET 9. The basic rebuild requires no game files. Preserve the third-party notices. A local build may collect additional runtime DLLs from the build machine. Verify origins and redistribution terms independently before distributing your modified package.
+The -SkipInstall switch preserves the modified packages. The rebuilt application appears in dist/Godot-Lantern. The basic rebuild requires no game files. Preserve the third-party notices. A local build may collect additional runtime DLLs from the build machine. Verify origins and redistribution terms independently before distributing your modified package.
 
 ## Optional local proof
 

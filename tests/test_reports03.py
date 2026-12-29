@@ -64,6 +64,6 @@ def test_mixed_trace_reports(tmp_path, monkeypatch):
     assert rows["project.godot"]["p95_us"] == "#2 → 585.1"
     assert rows["lost.svg"]["first_frame"] == ""
     html = (tmp_path / "out.html").read_text(encoding="utf8")
-    for text in ["&lt;test&gt;", "0.4.2 Beta", "1/2 (50.00%)", "0/0", "306.7", "#2 → 17"]:
+    for text in ["&lt;test&gt;", "0.5.0 Beta", "1/2 (50.00%)", "0/0", "306.7", "#2 → 17"]:
         assert text in html
     assert "0/0 (" not in html and "<test>" not in html

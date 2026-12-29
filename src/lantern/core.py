@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatchcase, translate
 from pathlib import Path
 
+from . import dynamic
 from ._parse import KINDS, REF, TEXT, FileBudget, Reader, ReferenceBudget, clean_line
 from .safe_paths import InputLimitError, UnsafePath, checked_input, local_path
 from .safe_paths import linked as _linked
@@ -48,7 +49,7 @@ MAX_LINE = 1024 * 1024
 MAX_ENTRIES = 300_000
 MAX_NAME_BYTES = 64 << 20
 MAX_SOURCE_BYTES = 128 << 30
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 LONG_LINE = "Line over 1 MiB skipped"
 
 
@@ -283,6 +284,15 @@ def _inspect(root, key, info, sidecars, old, cancelled, budget):
         digest = old["hash"]
     else:
         reader = Reader(key, ext, refs)
+        script = [] if ext == "gd" and info.st_size <= dynamic.MAX_TEXT else None
+        inferred = []
+        sides = []
+
+        def visit(line):
+            reader.line(line)
+            if script is not None:
+                script.append(line)
+
         hasher = hashlib.sha256()
         digest = ""
         if ext not in TEXT and kind not in {"Image", "Audio", "Font"}:
@@ -293,26 +303,40 @@ def _inspect(root, key, info, sidecars, old, cancelled, budget):
                 root / key,
                 cancelled,
                 reader.errors,
-                reader.line if ext in TEXT else None,
+                visit if ext in TEXT else None,
                 hasher,
                 ext in {"json", "gltf"},
                 budget,
             )
             _verify(root / key, signature[1])
             digest = hasher.hexdigest()
+            if ext == "gd":
+                try:
+                    if script is None or reader.errors.intersection(
+                        {"Binary data in text", "Invalid UTF-8", LONG_LINE}
+                    ):
+                        raise dynamic.LimitExceeded
+                    inferred = dynamic.infer("".join(script))
+                    for number, paths in inferred:
+                        for path in paths or [""]:
+                            refs.add(key, str(number), path)
+                except dynamic.LimitExceeded:
+                    reader.errors.add("动态路径分析受限 / Dynamic path analysis limited")
             for side, expected in signature[2]:
                 _verify(root / side, expected)
                 suffix = side.rsplit(".", 1)[-1].lower()
+                side_hash = hashlib.sha256()
                 _read(
                     root / side,
                     cancelled,
                     reader.errors,
                     lambda line, suffix=suffix: reader.sidecar(line, suffix),
-                    None,
+                    side_hash,
                     False,
                     budget,
                 )
                 _verify(root / side, expected)
+                sides.append([side, side_hash.hexdigest()])
                 if suffix == "uid" and not reader.uid:
                     reader.errors.add("Invalid UID sidecar")
             if sidecars:
@@ -323,6 +347,10 @@ def _inspect(root, key, info, sidecars, old, cancelled, budget):
             reader.errors.add("Read failed")
             digest = ""
         cache = reader.result()
+        if inferred:
+            cache["dynamic"] = [[n, paths] for n, paths in inferred]
+        if sides:
+            cache["sides"] = sorted(sides)
         cache["signature"] = signature
     return {
         "size": info.st_size,
@@ -423,6 +451,19 @@ def _graph(root, files, patterns, skipped, warnings, cancelled, budget):
         deps = set(classes.get(key, ()))
         errors = set(row["errors"])
         cache = row["_cache"]
+        # Recheck against this inventory even if the source came from the cache.
+        # Inferred alternatives never affect reachability, cycles or missing edges.
+        by_line = defaultdict(dict)
+        for number, paths in cache.get("dynamic", ()):
+            matches = [path for path in paths if path in files]
+            if not matches or len(matches) < len(paths):
+                errors.add(f"第 {number} 行动态路径受限 / Dynamic path unresolved at line {number}")
+            for path in matches:
+                by_line[number][path] = None
+        for number, matches in by_line.items():
+            row.setdefault("possible_loads", []).append([number, list(matches)])
+            for path in matches:
+                files[path].setdefault("potential", []).append([key, number])
         entries = {tuple(e) for e in cache["entries"]}
         for path, uid in cache["paths"]:
             target = by_path.get(path.casefold())
@@ -588,6 +629,7 @@ def scan(
         "missing": missing,
         "aliases": aliases,
         "warnings": warnings,
+        "_cache": {"source_patterns": patterns},
         "cache_size": size,
         "reused": reused,
     }

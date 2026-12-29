@@ -87,6 +87,10 @@ def merge(info, snapshot, path, cancelled):
     aliases = aliases_for(snapshot)
     frames = rounds = invalid = unknown = 0
     pending = {}
+    returned = set()
+    pending_returns = set()
+    finished = False
+    req = set(info.get("attempts", ()))
     first = {}
     times = []
     stride = 1
@@ -94,9 +98,15 @@ def merge(info, snapshot, path, cancelled):
         try:
             parts = line.decode("utf-8-sig").rstrip("\r\n").split("\t")
             frame = int(parts[0])
-            if frame != frames + 1 or not line.endswith(b"\n"):
+            if finished or frame != frames + 1 or not line.endswith(b"\n"):
                 raise ValueError
-            if len(parts) == 4 and parts[1] == "#":
+            if parts[1:] == ["end"] and frames and not pending and pending_returns:
+                # The final main-thread callbacks may run after our last poll.
+                # Commit their observations without fabricating another timed frame.
+                returned.update(pending_returns)
+                pending_returns.clear()
+                finished = True
+            elif len(parts) == 4 and parts[1] == "#":
                 elapsed = float(parts[2].replace(",", "."))
                 index = int(parts[3])
                 if not math.isfinite(elapsed) or not 0 <= elapsed <= 1e12 or index < 0:
@@ -110,30 +120,44 @@ def merge(info, snapshot, path, cancelled):
                 rounds += index == 0
                 first.update(pending)
                 pending.clear()
-            elif len(parts) == 2 and parts[1].startswith("res://"):
-                raw = parts[1][6:]
+                returned.update(pending_returns)
+                pending_returns.clear()
+            elif (
+                len(parts) == 2 or (len(parts) == 3 and parts[1] == "+")
+            ) and parts[-1].startswith("res://"):
+                raw = parts[-1][6:]
                 if normalize(raw) != raw:
                     raise ValueError
                 target = aliases.get(raw, raw)
                 if target not in snapshot["files"]:
                     unknown += 1
+                elif len(parts) == 3:
+                    # A successful return or an instantiated scene, never a cache hit.
+                    if target in req:
+                        pending_returns.add(target)
+                    else:
+                        unknown += 1
                 elif target not in first:
                     pending[target] = frame
             else:
                 raise ValueError
         except (ValueError, UnicodeError):
             invalid += 1
-    if not frames or (unknown and not first):
+    if not frames or (unknown and not first and not returned):
         raise ValueError(
             "采样格式有误或与当前快照不匹配 / Invalid or unrelated probe capture"
         )
     notes = info["warnings"]
+    invalid += len(pending_returns)
     if invalid or pending or unknown:
         notes.append(
             f"跳过异常行或未映射记录 / Skipped probe records × {invalid + len(pending) + unknown}"
         )
-    req = set(info["attempts"])
-    seen = set(info["seen"]) | first.keys()
+    if returned:
+        notes[:] = [s for s in notes if not s.startswith("加载完成事件 0 /")]
+        info["completed"] = sorted(set(info.get("completed", ())) | returned)
+        notes.append(f"加载返回或场景实例 / Returned or instantiated × {len(returned)}")
+    seen = set(info["seen"]) | first.keys() | returned
     matched = len(req & seen)
     times.sort()
     stats = {

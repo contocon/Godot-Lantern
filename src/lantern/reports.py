@@ -12,6 +12,8 @@ from tempfile import NamedTemporaryFile
 from .safe_paths import local_path
 
 LABELS = {
+    "history": "历史曾加载",
+    "potential": "潜在动态引用",
     "loaded": "已确认加载",
     "static": "静态引用",
     "dynamic": "动态加载",
@@ -112,11 +114,16 @@ def frame_labels(path, entry, runs):
     ]
 
 
+def potential_sources(entry):
+    return [f"{path}:{line}" for path, line in entry.get("potential", ())]
+
+
 def evidence(run):
+    if run.get("historical"):
+        return f"历史曾加载 / Historical loads × {len(run['history_seen'])}"
     if run.get("automatic"):
         source = {
             "godot": "工程副本 / Project copy",
-            "sts2": "游戏副本 / Game copy",
             "log": "自动试玩 / Auto",
         }.get(run.get("method"), "自动试玩 / Auto")
     elif run.get("source") == "import":
@@ -219,6 +226,8 @@ def export(enriched, path, *, anonymous=False, overwrite=False):
                     "p95_us",
                     "timing_stride",
                     "review_reason",
+                    "historical_runs",
+                    "potential_sources",
                 ]
                 writer.writerow(headers)
                 for p, f in data["files"].items():
@@ -243,6 +252,8 @@ def export(enriched, path, *, anonymous=False, overwrite=False):
                                 for j in range(6)
                             ),
                             cell(review_reason(f)),
+                            cell(f.get("history", [])),
+                            cell(potential_sources(f)),
                         ]
                     )
                 for p, refs in data["missing"].items():
@@ -297,7 +308,7 @@ b,h2,summary{color:#f5b95d}h1{font-size:24px}small,p{color:#b2bdce}table{width:1
 td,th{padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere;border-bottom:1px solid #343944}
 th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1d212a}summary{cursor:pointer}
 @media print{body,small,p,b,h2,summary,th{background:white;color:black}th{position:static}}
-</style><body><b>GODOT LANTERN　/　0.4.2 Beta</b>""")
+</style><body><b>GODOT LANTERN　/　0.5.0 Beta</b>""")
     write(
         f"<h1>{esc(d['name'])} · Godot {esc(d['version'])}</h1><small>{esc(d.get('created', ''))}</small>"
     )
@@ -310,7 +321,9 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
             f"<p>导入缓存 Cache {d['cache_size']:,} B　·　导出包未测量 / Export size unknown</p>"
         )
     count = len(d["runs"])
-    if count:
+    if count and all(r.get("historical") for r in d["runs"]):
+        loaded = "— 仅有历史记录，请复测 / Historical runs only · retest"
+    elif count:
         loaded = (
             f"{esc(s['observed'])} ({s['observed'] / max(1, s['count']):.1%})"
             f"　·　仅尝试 Attempts only {esc(s['attempted'])}　·　失败 Failed {esc(s['failed'])}"
@@ -344,9 +357,9 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
     )
     if review:
         write(
-            "<p>以下文件未找到已知引用，选中记录中也未观察到加载。"
+            "<p>所选记录中，这些文件缺少当前版本的加载证据。"
             "先核对动态路径、独立脚本和导出配置，再试玩相关关卡。"
-            "<br>No known references or observed loads in selected runs. "
+            "<br>No current load observed in the selected runs. "
             "Check computed paths, standalone scripts and export settings, then play the relevant levels.</p>"
         )
         table(
@@ -356,7 +369,11 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
                 (
                     p,
                     f"{files[p]['size']:,}",
-                    "入口不可达，核对其他入口 / Unreachable from main scene · check alternate scenes"
+                    "历史曾加载，请复测 / Historical load · retest"
+                    if review_reason(files[p]) == "retest"
+                    else "潜在动态引用，试玩相应场景 / Potential dynamic reference · play this scene"
+                    if review_reason(files[p]) == "potential"
+                    else "入口不可达，核对其他入口 / Unreachable from main scene · check alternate scenes"
                     if review_reason(files[p]) == "unreachable"
                     else "缺少使用记录，核对动态加载 / Unobserved · check dynamic loading",
                 )
@@ -380,7 +397,7 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
             "来源 / Evidence",
             "Start → End",
             "Loaded",
-            "较此前全部记录新增 / New vs. prior history",
+            "本版本新增 / New vs. prior history for this revision",
             "Resident at exit",
             "Attempts only",
             "Failed",
@@ -392,15 +409,15 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
                 r["name"],
                 evidence(r),
                 r["start"] + " → " + r["end"],
-                len(r["seen"]),
+                "—" if r.get("historical") else len(r["seen"]),
                 r.get("added", "—"),
-                len(r.get("resident", ())),
-                len(
+                "—" if r.get("historical") else len(r.get("resident", ())),
+                "—" if r.get("historical") else len(
                     set(r.get("attempts", ()))
                     - set(r["seen"])
                     - set(r.get("failed", ()))
                 ),
-                len(r.get("failed", ())),
+                "—" if r.get("historical") else len(r.get("failed", ())),
                 " · ".join(r["warnings"]),
             )
             for r in d["runs"]
@@ -483,6 +500,7 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
             "退出时驻留 / Resident at exit",
             *(["缓存记录 → 首次命中帧 / Run → first cached frame"] if sampled else []),
             "UID",
+            "潜在动态引用 / Potential sources",
             "Refs ←",
             "Deps →",
             "Issues",
@@ -499,12 +517,14 @@ th{position:sticky;top:0;background:#232935;color:#82afff}tr:hover{background:#1
                         ("✓", "runs"),
                         ("?", "attempts"),
                         ("!", "failed"),
+                        ("历史 #", "history"),
                     ]
-                    for i in f[key]
+                    for i in f.get(key, ())
                 ),
                 ", ".join(map(str, f["resident"])),
                 *([", ".join(frame_labels(k, f, runs))] if sampled else []),
                 f["uid"],
+                ", ".join(potential_sources(f)),
                 ", ".join(f["refs"]),
                 ", ".join(f["deps"]),
                 ", ".join(f["errors"] + (["Cycle"] if f["cycle"] else [])),
