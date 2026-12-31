@@ -73,6 +73,28 @@ if ($LASTEXITCODE) { throw 'Tests failed' }
 pwsh -NoProfile -File scripts/build.ps1 -SkipInstall
 ~~~
 
+### 开发环境安装失败怎么办
+
+- `Destination already exists`：锁定环境工具不会覆盖已有目录，首次安装失败后也是如此。保留原目录，改用尚不存在的新目录；启动、测试和构建都使用这套新环境。
+- `Remove pip source/target overrides`：当前进程设置了 `PIP_INDEX_URL`、`PIP_EXTRA_INDEX_URL`、`PIP_FIND_LINKS` 或其他 pip 来源／安装目标覆盖变量。用 `Get-ChildItem Env:PIP_* | Select-Object -ExpandProperty Name` 只查看变量名，不要把变量值发到 Issue。换到没有这些覆盖变量的干净 PowerShell 会话。若新会话仍继承不需要的覆盖变量，只在当前会话移除对应项（例如 `Remove-Item Env:PIP_INDEX_URL`），保留系统级设置。不要关闭哈希校验。
+- `Missing or unexpected wheelhouse entry` 或 `Wheel digest mismatch`：离线安装时，核对文件名与[锁文件](requirements/windows-py313.lock)是否一致，另备目录重新获取经过审核的原版 wheel。
+- `Existing dist/Godot-Lantern was preserved`：需要第二份构建产物时，请在新的可信源码目录构建，脚本不会覆盖原来的成品。
+
+例如，首次准备环境失败后，可在仓库根目录的 PowerShell 7 中执行以下命令（如果 .venv-retry 已存在，请改用其他新名字）：
+
+~~~powershell
+py -3.13 -I scripts/locked_env.py --dest .venv-retry
+if ($LASTEXITCODE) { throw 'Dependency check failed' }
+$env:PYTHONPATH = "$pwd\src"
+.\.venv-retry\Scripts\python.exe -m lantern.main
+$env:QT_QPA_PLATFORM = 'offscreen'
+.\.venv-retry\Scripts\python.exe -I -m pytest -q
+if ($LASTEXITCODE) { throw 'Tests failed' }
+pwsh -NoProfile -File scripts/build.ps1 -SkipInstall -PythonHome "$pwd\.venv-retry"
+~~~
+
+报告可复现的安装问题时，请附上首条错误、相关 Windows／Python／Godot 版本，以及失败发生在依赖准备、启动、测试还是打包阶段。不要上传凭据、含隐私的原始日志或本地数据库。
+
 ### 正式构建与独立验包
 
 先按 [打包说明](PACKAGING.md) 配置审核过的 Inno 和配套 Qt 源码，使用干净 Git 提交。离线构建可在打包命令末尾加 --wheelhouse .release-tools/wheels。验证其他下载时，把发布页的 10 个发行附件按原名放在同一个空目录中，将 `$dir` 指向该目录。GitHub 自动生成的源码快照请另存。使用可信源码中的校验脚本。
